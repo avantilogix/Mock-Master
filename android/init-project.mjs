@@ -14,8 +14,8 @@ manifest.startUrl = '/';
 manifest.name = 'Mission Selection';
 manifest.launcherName = 'Mission';
 manifest.packageId = 'com.avantilogix.missionselection';
-manifest.appVersionCode = 20;
-manifest.appVersionName = '20';
+manifest.appVersionCode = 22;
+manifest.appVersionName = '22';
 manifest.display = 'standalone';
 manifest.orientation = 'default';
 manifest.minSdkVersion = 24;
@@ -75,10 +75,10 @@ public class LauncherActivity extends Activity {
         webView = new WebView(this);
         SharedPreferences preferences = getSharedPreferences("mission_selection", MODE_PRIVATE);
         int cachedVersion = preferences.getInt("web_cache_version", 0);
-        if (cachedVersion < 20) {
+        if (cachedVersion < 22) {
             webView.clearCache(true);
             webView.clearHistory();
-            preferences.edit().putInt("web_cache_version", 20).apply();
+            preferences.edit().putInt("web_cache_version", 22).apply();
         }
         webView.setLongClickable(false);
         webView.setOnLongClickListener(view -> true);
