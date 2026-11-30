@@ -19,9 +19,8 @@ set -eu
 #    Android package ID under a namespace you control. Keep the upload
 #    keystore outside this checkout, back it up and never commit passwords.
 #
-# 3. Run build. Install generated/app-release-signed.apk on a test device
-#    with the install command, or upload generated/app-release-bundle.aab
-#    through Play Console (paths relative to android/). Check the generated
+# 3. Run build. Install generated/app-release-signed-v22.apk on a test device
+#    with the install command. Check the generated
 #    target SDK against current Play requirements before uploading. Enable
 #    Play App Signing and use your upload key to sign the bundle.
 #
