@@ -1,5 +1,5 @@
 import {api} from './services.js';
-import {downloadMessage, saveResultDownload, saveControl} from './saved-content.js?v=merge-resolved-v1';
+import {downloadMessage, saveResultDownload, saveControl} from './saved-content.js?v=formatted-test-pdfs-v1';
 import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
 import {importQuestionReview, manualQuestions} from './manual-questions.js?v=bilingual-import-v1';
 import {subjectQuestionManager} from './question-sections.js?v=subject-import-label-v1';
@@ -268,7 +268,7 @@ export function showResource(main, ctx, id, action) {
         const download = item.downloadsEnabled ? saveControl(ctx, {type: 'affairs-video', id: String(id),
           title: item.title, videoLink: `/resources/${idPart(id)}/video/link`}) : null;
         download?.classList.add('video-download-action');
-        videoArea.replaceChildren(el('h2', {}, 'Watch Video'), download, video, feedback);
+        videoArea.replaceChildren(el('h2', {}, 'Watch Video'), ...(download ? [download] : []), video, feedback);
       });
     }
     if (item.media?.pdf && media !== 'video') {

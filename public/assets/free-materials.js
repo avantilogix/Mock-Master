@@ -75,7 +75,8 @@ export function showFreeMaterial(main, ctx, id) {
     const item = await api(`/free-materials/${idPart(id)}`, {ctx, auth: true});
     back.setAttribute('href', folderHash(item.folderId));
     const feedback = status();
-    content.replaceChildren(...heading(item.title), item.downloadsEnabled ? downloadButton(ctx, item, feedback) : null, feedback);
+    content.replaceChildren(...heading(item.title),
+      ...(item.downloadsEnabled ? [downloadButton(ctx, item, feedback)] : []), feedback);
     pdfReader(content, ctx, {title: item.title, pages: item.pages,
       pagePath: `/free-materials/${idPart(id)}/pages`});
   });

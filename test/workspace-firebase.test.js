@@ -62,6 +62,7 @@ test('Firebase published deletion retains courses and removes test results and s
   data.set('orders/o', { course: 'c' });
   data.set('tests/t', { course: 'c' });
   data.set('attempts/a', { test: 't' });
+  data.set('attemptReviews/a', {questions: [{prompt: 'Saved'}]});
   data.set('examSessions/s', { test: 't' });
   const app = express();
   registerPublishedRoutes(app, {
@@ -81,12 +82,17 @@ test('Firebase published deletion retains courses and removes test results and s
   assert.equal((await remove('tests', 't')).status, 200);
   assert.equal(data.has('tests/t'), false);
   assert.equal(data.has('attempts/a'), false);
+  assert.equal(data.has('attemptReviews/a'), false);
   assert.equal(data.has('examSessions/s'), false);
   data.set('tests/large', { course: 'c' });
-  for (let i = 0; i < 500; i++) data.set(`attempts/large${i}`, { test: 'large' });
+  for (let i = 0; i < 500; i++) {
+    data.set(`attempts/large${i}`, { test: 'large' });
+    data.set(`attemptReviews/large${i}`, {questions: []});
+  }
   assert.equal((await remove('tests', 'large')).status, 200);
   assert.equal(data.has('tests/large'), false);
   assert.equal(data.has('attempts/large0'), false);
+  assert.equal(data.has('attemptReviews/large499'), false);
 });
 
 test('Firebase workspace routes persist validated folders and item moves transactionally', async t => {

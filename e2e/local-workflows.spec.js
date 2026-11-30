@@ -518,6 +518,40 @@ test('free material cards stay compact and reader back opens its parent', async 
   await expect(page).toHaveURL(/#free-materials$/);
 });
 
+test('free material reader omits missing download controls without displaying null', async ({page}) => {
+  for (const enabled of [false, true]) {
+    const id = enabled ? 'reader-enabled' : 'reader-disabled';
+    await page.route(`**/api/free-materials/${id}`, route => route.fulfill({json:
+      {id, title: 'Reader test', pages: 1, downloadsEnabled: enabled}}));
+    await page.route(`**/api/free-materials/${id}/pages/1`, route => route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
+    }));
+    if (!enabled) await signIn(page);
+    await page.goto(`/#free-material/${id}`);
+    await expect(page.locator('.pdf-reader-pages img').first()).toBeVisible();
+    await expect(page.locator('#main')).not.toContainText('null');
+    await expect(page.getByRole('button', {name: 'Download', exact: true})).toHaveCount(enabled ? 1 : 0);
+  }
+});
+
+test('book reader does not display null when there is no cover gallery', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await page.route('**/api/courses/material-course', route => route.fulfill({json: {
+    books: [{id: 'material-book', title: 'Chapter notes', pages: 1}],
+    videos: [], tests: [], messages: [], folders: [],
+  }}));
+  await page.route('**/api/books/material-book/pages/1', route => route.fulfill({
+    contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
+  }));
+  await signIn(page);
+  await page.goto('/#book/material-course/material-book');
+  await expect(page.locator('.site-header').getByRole('heading', {name: 'Chapter notes'})).toBeVisible();
+  await expect(page.locator('#main')).not.toContainText('null');
+  await expect(page.locator('.book-reader .book-page')).toBeVisible();
+});
+
 test('study material reader returns to its containing chapter', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   await page.route('**/api/courses', route => route.fulfill({json: [
@@ -1329,6 +1363,8 @@ test('current affairs has one parent back and separate PDF and video actions', a
   await expect(card.getByRole('link', {name: 'Watch Video'})).toBeVisible();
   await card.getByRole('link', {name: 'Watch Video'}).click();
   await expect(page.getByRole('heading', {name: 'Watch Video'})).toBeVisible();
+  await expect(page.locator('#main')).not.toContainText('null');
+  await expect(page.locator('.video-download-action')).toHaveCount(0);
   await expect(page.locator('.affairs-pdf')).toHaveCount(0);
   await page.locator('#main .page-back').click();
   await expect(page.locator('.affairs-resource-card')).toBeVisible();

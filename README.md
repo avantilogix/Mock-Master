@@ -123,6 +123,8 @@ In **Admin → Mock Tests → Add Mock Test → Publish a Test**, choose **Test 
 
 **Enable Question Paper Download after first completed attempt** applies to both mock and live tests, for either creation method. It is off by default and can also be changed under the existing test's **Edit** controls. Students must retain course access and complete an attempt before downloading; disabling the switch blocks subsequent paper requests. Result PDFs remain available and show the first-attempt rank.
 
+Result PDFs include each question, its options, the student's response, and the correct answer. New attempts retain the submitted question version even if the test is later edited. Older attempts without a saved question version use the current questions and show a warning. Results and question papers use branded, paginated layouts with Gujarati and English support; re-save older PDFs to replace their stored copies with the latest format.
+
 The **Download Question Paper** buttons in a course, Test Series, and the completed-result screen all save the paper into the app's **Downloads → PDF** list and also request a browser file download. A paper is listed only after its in-app save completes; repeat downloads reuse the same saved entry. Use the eye icon to preview it. Admin permission and completed-attempt checks still apply.
 
 Enter questions manually or import an English or Gujarati **text-based PDF**, UTF-8 text file, or `.docx` (up to 12 MB, 1–200 questions). For example:

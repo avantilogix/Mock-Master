@@ -131,7 +131,7 @@ export async function savedPart(item, page) {
 export async function downloadQuestionPaper(ctx, test) {
   const path = `/tests/${encodeURIComponent(test.id)}/question-paper.pdf`;
   const item = {type: 'test-pdf', id: `paper-${test.id}`, title: `${test.title} - Question Paper`,
-    parts: 1, downloadPath: path, validatePath: path};
+    parts: 1, downloadPath: path, validatePath: path, updatedAt: 'formatted-paper-v1'};
   return saveDownload(ctx, item);
 }
 
@@ -161,7 +161,7 @@ export async function saveDownload(ctx, item, onProgress) {
 export function saveResultDownload(ctx, attemptId, title) {
   const path = `/attempts/${encodeURIComponent(attemptId)}/result.pdf`;
   return saveDownload(ctx, {type: 'test-result-pdf', id: `result-${attemptId}`, title: `${title} - Result`,
-    downloadPath: path, validatePath: path});
+    downloadPath: path, validatePath: path, updatedAt: 'formatted-result-v1'});
 }
 
 export function savePdfDownload(ctx, path, title) {

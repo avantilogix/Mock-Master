@@ -205,10 +205,13 @@ export function registerPublishedRoutes(api, { db, bucket, value, text, byNewest
       for (const name of ['attempts', 'examSessions']) {
         let snapshot;
         do {
-          snapshot = await at(name, 'test', id).limit(400).get();
+          snapshot = await at(name, 'test', id).limit(name === 'attempts' ? 200 : 400).get();
           if (!snapshot.empty) {
             const batch = db.batch();
-            for (const doc of snapshot.docs) batch.delete(doc.ref);
+            for (const doc of snapshot.docs) {
+              batch.delete(doc.ref);
+              if (name === 'attempts') batch.delete(collection('attemptReviews').doc(doc.id));
+            }
             await batch.commit();
           }
         } while (!snapshot.empty);

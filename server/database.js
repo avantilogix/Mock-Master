@@ -198,6 +198,7 @@ export function openDatabase(path) {
   if (!attemptColumns.has('negative')) db.exec('ALTER TABLE attempts ADD COLUMN negative REAL NOT NULL DEFAULT 0');
   if (!attemptColumns.has('elapsed_seconds')) db.exec('ALTER TABLE attempts ADD COLUMN elapsed_seconds INTEGER NOT NULL DEFAULT 0');
   if (!attemptColumns.has('section_scores')) db.exec("ALTER TABLE attempts ADD COLUMN section_scores TEXT NOT NULL DEFAULT '[]'");
+  if (!attemptColumns.has('review_questions')) db.exec('ALTER TABLE attempts ADD COLUMN review_questions TEXT');
   if (!studentColumns.has('exam_preference')) db.exec("ALTER TABLE students ADD COLUMN exam_preference TEXT NOT NULL DEFAULT ''");
   const courseColumns = new Set(db.prepare('PRAGMA table_info(courses)').all().map(column => column.name));
   if (!courseColumns.has('downloads_enabled')) db.exec('ALTER TABLE courses ADD COLUMN downloads_enabled INTEGER NOT NULL DEFAULT 0');

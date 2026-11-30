@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { PDFDocument } from 'pdf-lib';
+import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import sharp from 'sharp';
 import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/database.js';
@@ -420,8 +421,17 @@ test('admin approval grants only the confirmed student access to their course, t
   assert.equal(result.correct, 1);
   assert.equal(result.unanswered, 0);
   assert.deepEqual(result.correctAnswers, [1]);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT review_questions FROM attempts WHERE id=?').get(result.attemptId).review_questions),
+    [{...questions[0], questionNumber: '15'}]);
+  db.prepare('UPDATE tests SET questions=? WHERE id=?').run(JSON.stringify([{...questions[0], prompt: 'Changed later'}]), createdTestId);
   const resultPdf = await request(`/attempts/${result.attemptId}/result.pdf`, 'buyer');
   assert.equal(resultPdf.headers.get('content-type'), 'application/pdf');
+  const resultDocument = await getDocument({data: new Uint8Array(await resultPdf.arrayBuffer())}).promise;
+  const resultText = (await (await resultDocument.getPage(1)).getTextContent()).items.map(item => item.str).join(' ');
+  assert.match(resultText, /What is 2 \+ 2/);
+  assert.doesNotMatch(resultText, /Changed later/);
+  await resultDocument.destroy();
+  db.prepare('UPDATE tests SET questions=? WHERE id=?').run(JSON.stringify([{...questions[0], questionNumber: '15'}]), createdTestId);
   assert.equal((await request(`/attempts/${result.attemptId}/result.pdf`, 'other')).status, 404);
   const resultPath = `/attempts/${result.attemptId}/result.pdf`;
   const resultPreview = await request(`${resultPath}?preview=info`, 'buyer');

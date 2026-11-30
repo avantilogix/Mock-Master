@@ -1,6 +1,6 @@
 import {api} from './services.js';
 import {coverGallery} from './publishing-media.js';
-import {downloadMessage, downloadQuestionPaper, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
+import {downloadMessage, downloadQuestionPaper, savePdfDownload} from './saved-content.js?v=formatted-test-pdfs-v1';
 import {bindForm, button, createPaymentDialog, el, entries, expandableSummary, field, firstAttemptScore, formatDate, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
 
 export const upiReference = control => rule(control, value =>

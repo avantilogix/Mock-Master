@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {openSaved, removeSaved, saveContent, savedItems, savedPart} from '../public/assets/saved-content.js';
+import {downloadQuestionPaper, openSaved, removeSaved, saveContent, savedItems, savedPart, saveResultDownload} from '../public/assets/saved-content.js';
 
 function fakeIndexedDB() {
   const stores = new Map();
@@ -42,6 +42,40 @@ function fakeIndexedDB() {
     },
   };
 }
+
+test('saving an older result again replaces its cached summary with the reviewed PDF', async t => {
+  const oldDB = globalThis.indexedDB;
+  const oldFetch = globalThis.fetch;
+  t.after(() => { globalThis.indexedDB = oldDB; globalThis.fetch = oldFetch; });
+  globalThis.indexedDB = fakeIndexedDB();
+  let contents = 'old summary';
+  globalThis.fetch = async () => new Response(contents, {headers: {'Content-Type': 'application/pdf'}});
+  const ctx = {user: {uid: 'buyer', getIdToken: async () => 'token'}, current: () => true};
+  const path = '/attempts/attempt/result.pdf';
+  await saveContent(ctx, {type: 'test-result-pdf', id: 'result-attempt', title: 'Result', downloadPath: path, validatePath: path});
+  contents = 'new question review';
+  assert.equal(await saveResultDownload(ctx, 'attempt', 'Test'), true);
+  const saved = await openSaved(ctx, 'test-result-pdf', 'result-attempt');
+  assert.equal(await (await savedPart(saved, 1)).text(), contents);
+  assert.equal(await saveResultDownload(ctx, 'attempt', 'Test'), false);
+});
+
+test('saving an older question paper replaces its cached PDF with the new layout', async t => {
+  const oldDB = globalThis.indexedDB;
+  const oldFetch = globalThis.fetch;
+  t.after(() => { globalThis.indexedDB = oldDB; globalThis.fetch = oldFetch; });
+  globalThis.indexedDB = fakeIndexedDB();
+  let contents = 'old paper';
+  globalThis.fetch = async () => new Response(contents, {headers: {'Content-Type': 'application/pdf'}});
+  const ctx = {user: {uid: 'buyer', getIdToken: async () => 'token'}, current: () => true};
+  const path = '/tests/test/question-paper.pdf';
+  await saveContent(ctx, {type: 'test-pdf', id: 'paper-test', title: 'Paper', downloadPath: path, validatePath: path});
+  contents = 'formatted paper';
+  assert.equal(await downloadQuestionPaper(ctx, {id: 'test', title: 'Test'}), true);
+  const saved = await openSaved(ctx, 'test-pdf', 'paper-test');
+  assert.equal(await (await savedPart(saved, 1)).text(), contents);
+  assert.equal(await downloadQuestionPaper(ctx, {id: 'test', title: 'Test'}), false);
+});
 
 test('saved content is account-scoped, revalidated, removed, and cleaned up on failure', async t => {
   const oldDB = globalThis.indexedDB;

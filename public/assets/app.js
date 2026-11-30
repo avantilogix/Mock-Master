@@ -1,12 +1,12 @@
 import {showAdmin} from './admin.js?v=admin-readability-v1';
-import {showFreeMaterial, showFreeMaterials} from './free-materials.js?v=page-navigation-v1';
+import {showFreeMaterial, showFreeMaterials} from './free-materials.js?v=reader-null-fix-v1';
 import {showFreeTests} from './free-tests.js?v=page-navigation-v1';
 import {showAdminCourseWorkspace} from './admin-course-workspace.js?v=page-navigation-v1';
-import {showCatalog, showContentLibrary, showCourse, showCourseDiscussion, showDashboard, showMyCourses} from './course.js?v=test-series-back-icon-v1';
+import {showCatalog, showContentLibrary, showCourse, showCourseDiscussion, showDashboard, showMyCourses} from './course.js?v=formatted-test-pdfs-v1';
 import {api, firebaseAuth} from './services.js?v=disabled-account-v1';
 import {showSignIn} from './signin.js?v=disabled-account-v1';
-import {showBook, showLeaderboard, showTest, showVideo} from './study.js?v=result-fallback-v1';
-import {showLearningContent, showNotifications, showProgress, showResource} from './reports.js?v=page-navigation-v1';
+import {showBook, showLeaderboard, showTest, showVideo} from './study.js?v=formatted-test-pdfs-v1';
+import {showLearningContent, showNotifications, showProgress, showResource} from './reports.js?v=reader-null-fix-v1';
 import {showDownloads, showReferrals, showSaved, showTimetable, socialFooter} from './features.js?v=page-navigation-v1';
 import {showCourseGroups, showShareRate, showVideos} from './engagement.js?v=page-navigation-v1';
 import {showEbook, showEbookDemo, showEbookStore} from './ebooks.js?v=pdf-pinch-pan-v1';

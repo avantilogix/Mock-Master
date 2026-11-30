@@ -1,7 +1,7 @@
 import {coverGallery} from './publishing-media.js';
 import {api} from './services.js';
 import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
-import {downloadMessage, downloadQuestionPaper, saveResultDownload, saveControl} from './saved-content.js?v=merge-resolved-v1';
+import {downloadMessage, downloadQuestionPaper, saveResultDownload, saveControl} from './saved-content.js?v=formatted-test-pdfs-v1';
 import {backLink, button, el, empty, heading, icon, idPart, link, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
 
 const protectedGet = (ctx, path, image = false) => api(path, {ctx, auth: true, image});
