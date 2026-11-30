@@ -581,14 +581,15 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       downloadsEnabled: Boolean(downloadsEnabled),
       folders: all('SELECT id, name, parent_id AS parentId, kind FROM course_folders WHERE course=? ORDER BY rowid', id),
       tests: all(`SELECT t.id, t.title, t.folder_id AS folderId, t.live, t.starts_at AS startsAt, t.expires_at AS expiresAt,
-        t.duration_minutes AS durationMinutes, t.question_paper_download AS questionPaperDownload,
+        t.duration_minutes AS durationMinutes, t.question_paper_download AS questionPaperDownload, t.questions,
         (SELECT a.score FROM attempts a WHERE a.test=t.id AND a.uid=? ORDER BY a.created_at, a.rowid LIMIT 1) AS firstScore,
         (SELECT CASE WHEN a.max_marks>0 THEN a.max_marks ELSE a.total END FROM attempts a
           WHERE a.test=t.id AND a.uid=? ORDER BY a.created_at, a.rowid LIMIT 1) AS firstMaxMarks,
         EXISTS(SELECT 1 FROM attempts a WHERE a.test=t.id AND a.uid=?) AS completedAttempt
         FROM tests t WHERE t.course=? AND (t.is_visible=1 OR ?=1) ORDER BY t.rowid`,
         req.user.uid, req.user.uid, req.user.uid, id, Number(req.user.admin))
-        .map(({firstScore, firstMaxMarks, ...item}) => ({...item,
+        .map(({firstScore, firstMaxMarks, questions, ...item}) => ({...item,
+          questionCount: JSON.parse(questions).length,
           firstAttempt: firstScore === null ? null : {score: firstScore, maxMarks: firstMaxMarks}})),
       books: all('SELECT id, title, pages, subject, chapter, folder_id AS folderId FROM books WHERE course=? ORDER BY subject, chapter, rowid', id),
       videos: all('SELECT id, title, subject, chapter, type, size, folder_id AS folderId FROM chapter_videos WHERE course=? ORDER BY subject, chapter, rowid', id),
@@ -922,7 +923,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     }, {}));
     const result = { score, total, correct, wrong, unanswered: questions.length - correct - wrong,
       maxMarks: total, negative: penalty, elapsedSeconds: Math.min(elapsed, maxSeconds),
-      sectionScores, timedOut, questionPaperDownload: Boolean(row.question_paper_download) };
+      sectionScores, timedOut, questionPaperDownload: Boolean(row.question_paper_download),
+      correctAnswers: questions.map(question => question.answer) };
     const attemptId = randomUUID();
     run('INSERT INTO attempts (id, uid, course, test, title, score, total, created_at, answers, max_marks, negative, elapsed_seconds, section_scores) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       attemptId, req.user.uid, row.course, row.id, row.title, score, questions.length, new Date().toISOString(),

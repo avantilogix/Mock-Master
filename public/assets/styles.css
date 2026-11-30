@@ -20,7 +20,7 @@ html { scroll-behavior: smooth; }
 body { margin: 0; background: var(--bg); color: var(--ink); overflow-wrap: anywhere; }
 .app-splash {
   position: fixed; z-index: 10000; inset: 0; display: grid; place-content: center; justify-items: center;
-  gap: 1rem; padding: 1.5rem; background: #eaf5ff; animation: app-splash-dismiss 2.2s steps(1, end) forwards;
+  gap: 1rem; padding: 1.5rem; background: #eaf5ff; animation: app-splash-dismiss 1s steps(1, end) forwards;
 }
 .app-splash img { display: block; width: min(66vw, 16rem); height: auto; border-radius: 1.25rem; box-shadow: 0 12px 32px rgba(26,79,128,.15); }
 .app-splash p { margin: 0; color: #345676; font-size: .95rem; font-weight: 700; text-align: center; }

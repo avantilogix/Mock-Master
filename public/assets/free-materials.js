@@ -1,5 +1,5 @@
 import {api} from './services.js';
-import {pdfReader} from './ebooks.js?v=pdf-reader-minimal-v2';
+import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
 import {folderAncestors, materialFolderBrowser} from './course.js?v=home-course-discovery-v3';
 import {downloadMessage, saveDownload} from './saved-content.js?v=merge-resolved-v1';
 import {backLink, bindForm, button, confirmDelete, el, expandableSummary, field, heading, icon, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';

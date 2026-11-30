@@ -726,6 +726,66 @@ main:is([data-page="admin"], [data-page="admin-publish-test"]):has(.admin-sectio
 .result-stats > span small { font-size: .75rem; font-weight: 700; }
 .result-stats > .result-stat-correct { color: #116f43; border-color: #ccebd8; background: #e8f7ee; }
 .result-stats > .result-stat-incorrect { color: #a22f35; border-color: #f1d2d4; background: #fff0f1; }
+.question-review { margin-top: .15rem; padding-top: 1.1rem; border-top: 1px solid #dce8f4; }
+.question-review-heading { margin-bottom: .85rem; }
+.question-review-heading h3 { margin: 0 0 .25rem; color: #173c62; font-size: 1.15rem; }
+.question-review-heading p { margin: 0; color: var(--muted); font-size: .9rem; }
+.question-review-list { display: grid; gap: .75rem; }
+.question-review-card {
+  display: grid;
+  gap: .7rem;
+  min-width: 0;
+  padding: clamp(.8rem, 3vw, 1rem);
+  border: 1px solid #dce8f4;
+  border-inline-start: .3rem solid #94a9bb;
+  border-radius: 1rem;
+  background: rgba(255,255,255,.92);
+}
+.question-review-card.is-correct { border-inline-start-color: #15925b; }
+.question-review-card.is-incorrect { border-inline-start-color: #d34b52; }
+.question-review-card.is-unattempted { border-inline-start-color: #d29325; }
+.question-review-card-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .55rem; }
+.question-review-number { color: #173c62; font-weight: 800; }
+.question-review-status, .question-review-section {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.65rem;
+  padding: .2rem .55rem;
+  border: 1px solid #dce8f4;
+  border-radius: 999px;
+  background: #f0f7fd;
+  color: #315776;
+  font-size: .75rem;
+  font-weight: 800;
+}
+.is-correct > .question-review-card-heading .question-review-status { border-color: #ccebd8; background: #e8f7ee; color: #116f43; }
+.is-incorrect > .question-review-card-heading .question-review-status { border-color: #f1d2d4; background: #fff0f1; color: #a22f35; }
+.is-unattempted > .question-review-card-heading .question-review-status { border-color: #efcd8f; background: #fff7e8; color: #7a4a05; }
+.question-review-prompt { margin: 0; color: #203d57; font-weight: 700; line-height: 1.55; overflow-wrap: anywhere; }
+.question-review-unanswered { margin: -.25rem 0 0; color: #7a4a05; font-size: .85rem; font-weight: 700; }
+.question-review-options { display: grid; gap: .45rem; }
+.question-review-option {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .4rem .6rem;
+  min-width: 0;
+  padding: .55rem .65rem;
+  border: 1px solid #e0e9f1;
+  border-radius: .75rem;
+  background: #fbfdff;
+}
+.question-review-option.is-correct-answer { border-color: #b9e3ca; background: #f0faf4; }
+.question-review-option.is-selected-incorrect { border-color: #efc3c6; background: #fff5f5; }
+.question-review-letter { display: grid; place-items: center; width: 1.8rem; height: 1.8rem; border-radius: .55rem; background: #eaf2f8; color: #315776; font-size: .8rem; font-weight: 850; }
+.is-correct-answer .question-review-letter { background: #d9f1e2; color: #116f43; }
+.is-selected-incorrect .question-review-letter { background: #fbe0e1; color: #a22f35; }
+.question-review-option-text { min-width: 0; color: #304b62; line-height: 1.45; overflow-wrap: anywhere; }
+.question-review-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .3rem; }
+.question-review-tag { padding: .2rem .45rem; border-radius: 999px; background: #eaf2f8; color: #315776; font-size: .68rem; font-weight: 800; white-space: nowrap; }
+.question-review-tag.is-your-answer { background: #fbe0e1; color: #a22f35; }
+.question-review-tag.is-correct-tag { background: #d9f1e2; color: #116f43; }
+.is-correct .question-review-tag.is-your-answer { background: #d9f1e2; color: #116f43; }
 .result-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .65rem; }
 .result-actions > .button, .result-actions > button {
   display: inline-flex;
@@ -759,6 +819,8 @@ main:is([data-page="admin"], [data-page="admin-publish-test"]):has(.admin-sectio
 @media (max-width: 640px) {
   .result-stats { gap: .45rem; }
   .result-stats > span { padding: .7rem .35rem; }
+  .question-review-option { grid-template-columns: 1.8rem minmax(0, 1fr); }
+  .question-review-tags { grid-column: 2; justify-content: flex-start; }
   .result-actions { grid-template-columns: 1fr; }
 }
 @media (max-width: 520px) {
@@ -1224,7 +1286,31 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-colo
 }
 #main[data-page="test-series"] .test-series-course-list:has(.materials-course-detail-head) { grid-template-columns: minmax(0, 1fr); }
 #main[data-page="test-series"] .materials-course-card { min-height: 11rem; }
-
+#main[data-page="test-series"] .test-folder-browser { padding: 0; }
+.test-folder-card {
+  display: grid; gap: .75rem; min-width: 0; padding: 1rem;
+  border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); box-shadow: var(--shadow);
+}
+.test-folder-card-heading { display: flex; align-items: center; gap: .85rem; min-width: 0; }
+.test-folder-card-icon {
+  display: grid; place-items: center; flex: none; width: 3.5rem; height: 3.5rem;
+  border-radius: .75rem; color: var(--accent-dark); background: var(--accent-soft);
+}
+.test-folder-card-icon .line-icon { width: 1.7rem; height: 1.7rem; }
+.test-folder-card-copy { display: grid; gap: .2rem; min-width: 0; }
+.test-folder-card-copy h3 { margin: 0; overflow-wrap: anywhere; font-size: 1rem; }
+.test-folder-card-copy .muted, .test-leaderboard-note { font-size: .8rem; }
+.test-folder-detail-back { display: inline-flex; align-items: center; gap: .45rem; width: max-content; }
+.test-folder-detail-back .line-icon { width: 1rem; height: 1rem; }
+.test-folder-detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
+.test-folder-question-count {
+  padding: .4rem .7rem; border-radius: 999px;
+  color: var(--accent-dark); background: var(--accent-soft); font-size: .85rem; font-weight: 750;
+}
+.test-folder-actions { flex-wrap: wrap; }
+.test-folder-actions .button, .test-folder-actions button { min-height: 2.75rem; padding: .5rem .85rem; }
+.test-folder-actions .test-series-leaderboard:disabled { opacity: .6; cursor: not-allowed; }
+.test-leaderboard-note { margin: 0; color: var(--muted); }
 .tile-expandable { min-width: 0; width: 100%; }
 .tile-summary { max-height: 4.2rem; overflow: hidden; }
 .tile-summary h2, .tile-summary p { margin: 0; font-size: .95rem; line-height: 1.4rem; }

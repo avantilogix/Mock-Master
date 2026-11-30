@@ -409,14 +409,17 @@ test('admin approval grants only the confirmed student access to their course, t
   assert.equal((await (await request(path, 'buyer')).json()).books[0].folderId,
     (await (await request(`/admin${path}/workspace?kind=content`, 'admin')).json()).folders[0].id);
   assert.equal((await request(testPath, 'other')).status, 403);
-  assert.deepEqual((await (await request(testPath, 'buyer')).json()).questions,
+  const testDetails = await (await request(testPath, 'buyer')).json();
+  assert.deepEqual(testDetails.questions,
     [{ prompt: questions[0].prompt, options: questions[0].options, section: 'General', questionNumber: '15' }]);
+  assert.equal(Object.hasOwn(testDetails.questions[0], 'answer'), false);
   assert.equal((await request(`${testPath}/start`, 'buyer', 'POST')).status, 201);
   const result = await (await request(`${testPath}/submit`, 'buyer', 'POST', { answers: [1] })).json();
   assert.equal(result.score, 1);
   assert.equal(result.total, 1);
   assert.equal(result.correct, 1);
   assert.equal(result.unanswered, 0);
+  assert.deepEqual(result.correctAnswers, [1]);
   const resultPdf = await request(`/attempts/${result.attemptId}/result.pdf`, 'buyer');
   assert.equal(resultPdf.headers.get('content-type'), 'application/pdf');
   assert.equal((await request(`/attempts/${result.attemptId}/result.pdf`, 'other')).status, 404);

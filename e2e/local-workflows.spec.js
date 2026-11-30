@@ -80,9 +80,14 @@ test('startup splash shows the logo briefly and clears for sign-in and navigatio
   const bounds = await logo.boundingBox();
   expect(bounds.x).toBeGreaterThanOrEqual(0);
   expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
-  await page.waitForTimeout(1000);
+  await splash.evaluate(element => {
+    const animation = element.getAnimations()[0];
+    animation.pause();
+    animation.currentTime = 800;
+  });
   await expect(splash).toBeVisible();
-  await expect(splash).toBeHidden({timeout: 5000});
+  await splash.evaluate(element => { element.getAnimations()[0].currentTime = 1000; });
+  await expect(splash).toBeHidden();
   await page.getByLabel('Mobile Number').fill('98765 43210');
   await page.getByRole('checkbox', {name: 'CCE'}).check();
   await page.getByRole('button', {name: 'Send OTP'}).click();
@@ -173,6 +178,83 @@ test('test series tiles have a consistent collapsed height and expand only overf
   await page.goto('/#current-affairs');
   await page.getByRole('button', {name: '2025', exact: true}).click();
   expect((await page.getByRole('button', {name: /July-2025/}).boundingBox()).height).toBe(176);
+});
+
+test('test series folders preserve first attempt scores without an Attempts button', async ({page}) => {
+  await page.route('**/api/courses', route => route.fulfill({json: [
+    {id: 'folder-course', title: 'Folder course', description: 'Owned course', price: 10000},
+    {id: 'locked-course', title: 'Locked course', description: 'Not purchased', price: 10000},
+  ]}));
+  await page.route('**/api/me', async route => {
+    const response = await route.fetch();
+    if (route.request().method() !== 'GET' || !response.ok()) return route.fulfill({response});
+    await route.fulfill({response, json: {...await response.json(), purchases: ['folder-course']}});
+  });
+  await page.route('**/api/courses/folder-course', route => route.fulfill({json: {
+    books: [], videos: [], folders: [
+      {id: 'parent', name: 'Subject', kind: 'tests'},
+      {id: 'child', name: 'Chapter', parentId: 'parent', kind: 'tests'},
+      {id: 'empty', name: 'Empty folder', kind: 'tests'},
+    ],
+    tests: [
+      {id: 'root-test', title: 'Root mock', live: false, questionCount: 2,
+        firstAttempt: {score: 1, maxMarks: 2}},
+      {id: 'live-test', title: 'Finished live', folderId: 'child', live: true,
+        startsAt: '2020-01-01T10:00:00Z', expiresAt: '2020-01-01T11:00:00Z', durationMinutes: 60,
+        questionCount: 4, firstAttempt: {score: 3, maxMarks: 4}},
+      {id: 'upcoming', title: 'Upcoming live', folderId: 'child', live: true,
+        startsAt: '2099-01-01T10:00:00Z', expiresAt: '2099-01-01T11:00:00Z', durationMinutes: 60,
+        questionCount: 10},
+    ],
+  }}));
+  await page.route('**/api/tests/live-test/leaderboard', route => route.fulfill({json: {
+    title: 'Finished live', expiresAt: '2020-01-01T11:00:00Z', participants: 0, rows: [],
+  }}));
+  await signIn(page);
+  await page.goto('/#test-series');
+  await expect(page.locator('.library-preview').filter({hasText: 'Locked course'})).toBeVisible();
+  await page.getByRole('button', {name: 'Open tests for Folder course'}).click();
+  const rootEntry = page.getByRole('button', {name: 'Open test Root mock, 2 questions'});
+  await expect(rootEntry).toBeVisible();
+  await rootEntry.click();
+  const root = page.locator('.test-folder-card').filter({hasText: 'Root mock'});
+  await expect(root.getByRole('button', {name: /Leaderboard: Available for live tests only/})).toBeDisabled();
+  await expect(root.getByText('2 questions')).toBeVisible();
+  await expect(root.getByText('First attempt: 1/2')).toBeVisible();
+  await expect(root.getByRole('button', {name: 'Attempts'})).toHaveCount(0);
+  await expect(root.getByRole('link', {name: 'Start test'})).toHaveAttribute('href', '#test/folder-course/root-test');
+  const detailBack = page.locator('.test-folder-detail-back');
+  await expect(detailBack).toHaveAccessibleName('Back to tests');
+  await expect(detailBack.locator('.line-icon')).toBeVisible();
+  await expect(detailBack).not.toContainText('Back to tests');
+  await detailBack.click();
+  await page.getByRole('button', {name: /Open folder Empty folder/}).click();
+  await expect(page.getByText('No tests in this folder yet.')).toBeVisible();
+  await page.locator('.page-heading-row').getByRole('link', {name: 'Back'}).click();
+  await page.getByRole('button', {name: /Open folder Subject/}).click();
+  await page.getByRole('button', {name: /Open folder Chapter/}).click();
+  await expect(page.getByRole('heading', {name: 'Chapter'})).toBeFocused();
+  await page.getByRole('button', {name: 'Open test Upcoming live, 10 questions'}).click();
+  await expect(page.locator('.test-folder-card').filter({hasText: 'Upcoming live'})
+    .getByRole('button', {name: /Leaderboard: Available after the live test ends/})).toBeDisabled();
+  await page.locator('.test-folder-detail-back').click();
+  const liveEntry = page.getByRole('button', {name: 'Open test Finished live, 4 questions'});
+  await expect(liveEntry).toBeVisible();
+  await liveEntry.click();
+  const live = page.locator('.test-folder-card').filter({hasText: 'Finished live'});
+  await expect(live.getByText('4 questions')).toBeVisible();
+  await expect(live.getByRole('link', {name: 'Leaderboard'}))
+    .toHaveAttribute('href', '#leaderboard/folder-course/live-test');
+  for (const width of [320, 1024]) {
+    await page.setViewportSize({width, height: 800});
+    await expect(live.getByRole('link', {name: 'Leaderboard'})).toBeVisible();
+    await expect(live.getByText('First attempt: 3/4')).toBeVisible();
+    await expect(live.getByRole('button', {name: 'Attempts'})).toHaveCount(0);
+    await expect(live.getByRole('link', {name: 'Start test'})).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  }
+  await live.getByRole('link', {name: 'Leaderboard'}).click();
+  await expect(page.getByRole('heading', {name: 'Final Rankings'})).toBeVisible();
 });
 
 test('video tiles use compact previews and an accessible landscape icon', async ({page}) => {
@@ -704,6 +786,101 @@ test('exam navigation asks before submitting and protects browser back', async (
     await expect(page.getByRole('img', {name: 'Score 1 out of 1 marks'})).toBeVisible();
     await page.locator('.site-header').getByRole('link', {name: 'Notifications'}).click();
     await expect(page).toHaveURL(/#notifications$/);
+  } finally {
+    await request.delete(`/api/admin/published/tests/${id}`, {headers: admin});
+  }
+});
+
+test('an active test attempt is reserved for one browser tab', async ({page, request}) => {
+  const admin = {Authorization: 'Bearer dummy:+919999999999'};
+  const created = await request.post('/api/admin/free-tests', {headers: admin,
+    data: {title: `Single tab ${Date.now()}`, questions: [{prompt: 'Pick four', options: ['3', '4'], answer: 1}]}});
+  expect(created.status()).toBe(201);
+  const {id} = await created.json();
+  let secondPage;
+  try {
+    await signIn(page);
+    await page.goto('/#free-tests');
+    await page.locator('article').filter({hasText: 'Single tab'}).getByRole('link', {name: 'Start Test'}).click();
+    await expect(page.getByRole('button', {name: 'Submit Exam'})).toBeVisible();
+
+    secondPage = await page.context().newPage();
+    await secondPage.goto(`/#test/free-tests/${id}`);
+    await expect(secondPage.getByRole('heading', {name: 'Test already open in another tab'})).toBeVisible();
+    await expect(secondPage.getByRole('button', {name: 'Submit Exam'})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: 'Submit Exam'})).toBeEnabled();
+  } finally {
+    if (secondPage) await secondPage.close();
+    await request.delete(`/api/admin/published/tests/${id}`, {headers: admin});
+  }
+});
+
+test('submitted results show correct, incorrect, and unanswered question details', async ({page, request}) => {
+  const admin = {Authorization: 'Bearer dummy:+919999999999'};
+  const created = await request.post('/api/admin/free-tests', {headers: admin,
+    data: {title: `Detailed review ${Date.now()}`, questions: [
+      {prompt: 'Which option is correct?', options: ['Correct choice', 'Other choice'], answer: 0, section: 'Basics'},
+      {prompt: 'Which option should be corrected?', options: ['Wrong choice', 'Correct choice'], answer: 1, section: 'Basics'},
+      {prompt: 'Which question was left blank?', options: ['Other choice', 'Correct choice'], answer: 1, section: 'Basics'},
+    ]}});
+  expect(created.status()).toBe(201);
+  const {id} = await created.json();
+  try {
+    await signIn(page);
+    await page.goto('/#free-tests');
+    await page.locator('article').filter({hasText: 'Detailed review'}).getByRole('link', {name: 'Start Test'}).click();
+    for (let index = 0; index < 3; index++) {
+      const prompt = await page.locator('#exam-question-panel h2').textContent();
+      if (prompt === 'Which option is correct?') {
+        await page.locator('#exam-question-panel .exam-option').filter({hasText: 'Correct choice'}).click();
+      } else if (prompt === 'Which option should be corrected?') {
+        await page.locator('#exam-question-panel .exam-option').filter({hasText: 'Wrong choice'}).click();
+      }
+      if (index < 2) await page.getByRole('button', {name: 'Next'}).click();
+    }
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', {name: 'Submit Exam'}).click();
+
+    await expect(page.getByRole('heading', {name: 'Question-by-question review'})).toBeVisible();
+    const cards = page.locator('.question-review-card');
+    await expect(cards).toHaveCount(3);
+    await expect(cards.nth(0).locator('.question-review-status')).toHaveText('Correct');
+    await expect(cards.nth(0).getByText('Your answer')).toBeVisible();
+    await expect(cards.nth(0).getByText('Correct answer')).toBeVisible();
+    await expect(cards.nth(1).locator('.question-review-status')).toHaveText('Incorrect');
+    await expect(cards.nth(1).getByText('Your answer')).toBeVisible();
+    await expect(cards.nth(1).getByText('Correct answer')).toBeVisible();
+    await expect(cards.nth(2).locator('.question-review-status')).toHaveText('Unattempted');
+    await expect(cards.nth(2).getByText('You did not select an answer.')).toBeVisible();
+    await expect(cards.nth(2).getByText('Correct answer')).toBeVisible();
+  } finally {
+    await request.delete(`/api/admin/published/tests/${id}`, {headers: admin});
+  }
+});
+
+test('a submitted attempt remains completed when the server omits review answers', async ({page, request}) => {
+  const admin = {Authorization: 'Bearer dummy:+919999999999'};
+  const created = await request.post('/api/admin/free-tests', {headers: admin,
+    data: {title: `Older submit response ${Date.now()}`, questions: [{prompt: 'Pick four', options: ['3', '4'], answer: 1}]}});
+  expect(created.status()).toBe(201);
+  const {id} = await created.json();
+  try {
+    await signIn(page);
+    await page.goto('/#free-tests');
+    await page.locator('article').filter({hasText: 'Older submit response'}).getByRole('link', {name: 'Start Test'}).click();
+    await page.locator('.exam-option').nth(1).click();
+    await page.route(`**/api/tests/${id}/submit`, async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      delete body.correctAnswers;
+      await route.fulfill({response, json: body});
+    });
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', {name: 'Submit Exam'}).click();
+    await expect(page.getByRole('heading', {name: 'Your Result'})).toBeVisible();
+    await expect(page.locator('.question-review-unavailable')).toContainText('Your test was submitted and your score was saved');
+    await expect(page.getByRole('button', {name: 'Submit Exam'})).toHaveCount(0);
+    await expect(page.getByRole('img', {name: 'Score 1 out of 1 marks'})).toBeVisible();
   } finally {
     await request.delete(`/api/admin/published/tests/${id}`, {headers: admin});
   }
@@ -1321,18 +1498,28 @@ test('first test score stays beside start while later attempts reach progress', 
     expect((await request.post(`/api/tests/${testId}/start`, {headers: student})).status()).toBe(201);
     expect((await request.post(`/api/tests/${testId}/submit`, {headers: student, data: {answers: [answer]}})).status()).toBe(200);
   }
+  const courseDetails = await request.get(`/api/courses/${id}`, {headers: student});
+  expect((await courseDetails.json()).tests.find(test => test.id === testId).questionCount).toBe(1);
   await signIn(page, phone);
   await page.goto(`/#course/${id}`);
   await page.getByRole('tab', {name: 'Test', exact: true}).click();
-  const row = page.locator('.test-series-row').filter({hasText: 'First score test'});
-  await expect(row.getByText('First attempt: 0/1')).toBeVisible();
-  await expect(row.getByRole('link', {name: 'Start test'})).toBeVisible();
+  const courseTestEntry = page.getByRole('button', {name: 'Open test First score test, 1 question'});
+  await expect(courseTestEntry).toBeVisible();
+  await courseTestEntry.click();
+  const courseTestDetails = page.locator('.test-folder-card').filter({hasText: 'First score test'});
+  await expect(courseTestDetails.getByText('First attempt: 0/1')).toBeVisible();
+  await expect(courseTestDetails.getByRole('link', {name: 'Start test'})).toBeVisible();
   await page.goto('/#test-series');
   await page.getByRole('button', {name: `Open tests for ${title}`}).click();
-  await expect(page.locator('.test-series-row').filter({hasText: 'First score test'})
-    .getByText('First attempt: 0/1')).toBeVisible();
+  await page.getByRole('button', {name: 'Open test First score test, 1 question'}).click();
+  const testDetails = page.locator('.test-folder-card').filter({hasText: 'First score test'});
+  await expect(testDetails.getByText('1 question')).toBeVisible();
+  await expect(testDetails.getByText('First attempt: 0/1')).toBeVisible();
   const progress = await (await request.get('/api/progress', {headers: student})).json();
   expect(progress.attempts.filter(attempt => attempt.test === testId)).toHaveLength(2);
+  await page.locator('.test-folder-card').filter({hasText: 'First score test'})
+    .getByRole('link', {name: 'Start test'}).click();
+  await expect(page.getByRole('heading', {name: 'Exam room'})).toBeVisible();
 });
 
 test('study timetable shows admin-published sessions only', async ({ page }) => {
@@ -2317,6 +2504,45 @@ test('PYQs and Syllabus PDFs respect save permissions and appear in Downloads', 
   await expect(page.getByRole('button', {name: 'Next page'})).toHaveCount(0);
   await expect(page.getByRole('spinbutton', {name: 'Go to page'})).toHaveCount(0);
   await expect(page.getByRole('button', {name: 'Zoom in'})).toHaveCount(0);
+  const firstPdfPage = page.locator('.pdf-reader-pages img').first();
+  await expect(firstPdfPage).toBeVisible();
+  const fittedPageWidth = await firstPdfPage.evaluate(img => img.getBoundingClientRect().width);
+  await page.locator('.pdf-reader-pages').evaluate(area => {
+    const makeTouch = (identifier, clientX) => new Touch({
+      identifier, target: area, clientX, clientY: 40,
+    });
+    area.dispatchEvent(new TouchEvent('touchstart', {
+      bubbles: true,
+      touches: [makeTouch(1, 50), makeTouch(2, 100)],
+    }));
+    area.dispatchEvent(new TouchEvent('touchmove', {
+      bubbles: true,
+      cancelable: true,
+      touches: [makeTouch(1, 25), makeTouch(2, 125)],
+    }));
+    area.dispatchEvent(new TouchEvent('touchend', {bubbles: true, touches: []}));
+  });
+  expect(await firstPdfPage.evaluate(img => img.getBoundingClientRect().width))
+    .toBeGreaterThan(fittedPageWidth * 1.9);
+  await expect.poll(() => page.locator('.pdf-reader-scroll')
+    .evaluate(reader => reader.scrollWidth > reader.clientWidth)).toBe(true);
+  await page.locator('.pdf-reader-pages').evaluate(area => {
+    const makeTouch = (identifier, clientX) => new Touch({
+      identifier, target: area, clientX, clientY: 40,
+    });
+    area.dispatchEvent(new TouchEvent('touchstart', {
+      bubbles: true,
+      touches: [makeTouch(1, 50), makeTouch(2, 150)],
+    }));
+    area.dispatchEvent(new TouchEvent('touchmove', {
+      bubbles: true,
+      cancelable: true,
+      touches: [makeTouch(1, 75), makeTouch(2, 125)],
+    }));
+    area.dispatchEvent(new TouchEvent('touchend', {bubbles: true, touches: []}));
+  });
+  await expect.poll(() => page.locator('.pdf-reader-scroll')
+    .evaluate(reader => reader.scrollWidth <= reader.clientWidth)).toBe(true);
   await expect(page.getByRole('button', {name: 'Save to Downloads'})).toBeVisible();
   const topbarBox = await page.locator('.pdf-reader-topbar').boundingBox();
   const downloadBox = await page.getByRole('button', {name: 'Save to Downloads'}).boundingBox();

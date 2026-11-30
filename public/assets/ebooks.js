@@ -169,6 +169,10 @@ export function showEbookDemo(main, ctx, bookId) {
 export function pdfReader(main, ctx, book) {
   main.classList.add('pdf-reader');
   let page = 1;
+  let zoomLevel = 100;
+  let pinchStartDistance = 0;
+  let pinchStartZoom = zoomLevel;
+  const fitWidths = new WeakMap();
   const objectUrls = new Map();
   const loadingPages = new Set();
   const visiblePages = new Set();
@@ -185,6 +189,41 @@ export function pdfReader(main, ctx, book) {
     pageNodes);
   if (saveAction) main.append(el('div', {class: 'pdf-reader-topbar'}, saveAction));
   main.append(el('div', {class: 'pdf-reader-scroll'}, imageArea));
+  const updateZoom = newZoom => {
+    zoomLevel = Math.max(50, Math.min(300, newZoom));
+    for (const pageNode of pageNodes) {
+      const img = pageNode.querySelector('.book-page');
+      if (img) {
+        let fitWidth = fitWidths.get(img);
+        if (!fitWidth) {
+          fitWidth = img.getBoundingClientRect().width * 100 / zoomLevel;
+          fitWidths.set(img, fitWidth);
+        }
+        const zoomedWidth = fitWidth * zoomLevel / 100;
+        img.style.width = `${zoomedWidth}px`;
+        img.style.maxWidth = 'none';
+        img.style.height = 'auto';
+        pageNode.style.width = `${zoomedWidth}px`;
+      }
+    }
+  };
+  const touchDistance = touches => {
+    const [first, second] = touches;
+    return Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
+  };
+  const handleTouchStart = event => {
+    if (event.touches.length !== 2) return;
+    pinchStartDistance = touchDistance(event.touches);
+    pinchStartZoom = zoomLevel;
+  };
+  const handleTouchMove = event => {
+    if (event.touches.length !== 2 || !pinchStartDistance) return;
+    event.preventDefault();
+    updateZoom(pinchStartZoom * touchDistance(event.touches) / pinchStartDistance);
+  };
+  const handleTouchEnd = event => {
+    if (event.touches.length < 2) pinchStartDistance = 0;
+  };
   const placeholder = pageNumber => el('div', {class: 'pdf-page-placeholder', 'aria-hidden': 'true'},
     `Page ${pageNumber} · loading as you read`);
   const setPage = pageNumber => {
@@ -201,8 +240,12 @@ export function pdfReader(main, ctx, book) {
       if (!ctx.current()) return;
       const objectUrl = URL.createObjectURL(blob);
       objectUrls.set(pageNumber, objectUrl);
-      node.replaceChildren(el('img', {class: 'book-page protected-reader', src: objectUrl,
-        alt: `${book.title}, page ${pageNumber}`, draggable: 'false', decoding: 'async'}));
+      const image = el('img', {class: 'book-page protected-reader', src: objectUrl,
+        alt: `${book.title}, page ${pageNumber}`, draggable: 'false', decoding: 'async',
+        style: 'width: 100%; max-width: none; height: auto;'});
+      node.replaceChildren(image);
+      fitWidths.set(image, image.getBoundingClientRect().width);
+      if (zoomLevel !== 100) updateZoom(zoomLevel);
     } catch (error) {
       if (error.name === 'AbortError' || !ctx.current()) return;
       const retry = button('Retry page', 'secondary');
@@ -237,9 +280,17 @@ export function pdfReader(main, ctx, book) {
     observer?.observe(pageNode);
     pageNode.append(placeholder(Number(pageNode.dataset.page)));
   }
+  imageArea.addEventListener('touchstart', handleTouchStart, {passive: true});
+  imageArea.addEventListener('touchmove', handleTouchMove, {passive: false});
+  imageArea.addEventListener('touchend', handleTouchEnd, {passive: true});
+  imageArea.addEventListener('touchcancel', handleTouchEnd, {passive: true});
   ctx.signal.addEventListener('abort', () => {
     main.classList.remove('pdf-reader');
     observer?.disconnect();
+    imageArea.removeEventListener('touchstart', handleTouchStart);
+    imageArea.removeEventListener('touchmove', handleTouchMove);
+    imageArea.removeEventListener('touchend', handleTouchEnd);
+    imageArea.removeEventListener('touchcancel', handleTouchEnd);
     for (const objectUrl of objectUrls.values()) URL.revokeObjectURL(objectUrl);
     objectUrls.clear();
   }, {once: true});

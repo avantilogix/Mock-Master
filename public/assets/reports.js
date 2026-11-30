@@ -1,7 +1,6 @@
 import {api} from './services.js';
-import {downloadMessage, saveResultDownload} from './saved-content.js?v=merge-resolved-v1';
-import {pdfReader} from './ebooks.js?v=pdf-reader-minimal-v2';
-import {saveControl} from './saved-content.js?v=merge-resolved-v1';
+import {downloadMessage, saveResultDownload, saveControl} from './saved-content.js?v=merge-resolved-v1';
+import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
 import {importQuestionReview, manualQuestions} from './manual-questions.js?v=bilingual-import-v1';
 import {subjectQuestionManager} from './question-sections.js?v=subject-import-label-v1';
 import {questionData} from './question-data.js';

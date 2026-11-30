@@ -273,12 +273,13 @@ function chapterGroups(books, videos) {
   return subjects;
 }
 
-function materialFolderEntry(name, fileCount, onClick, kind = 'folder') {
+function materialFolderEntry(name, fileCount, onClick, kind = 'folder', itemName = 'file') {
   const entry = button('', 'course-folder-entry material-folder-entry');
-  const count = `${fileCount} file${fileCount === 1 ? '' : 's'}`;
+  const count = `${fileCount} ${itemName}${fileCount === 1 ? '' : 's'}`;
   entry.setAttribute('aria-label', `Open ${kind} ${name}, ${count}`);
   entry.append(
-    el('div', {class: 'course-folder-thumbnail course-folder-art'}, icon('files', 'line-icon')),
+    el('div', {class: 'course-folder-thumbnail course-folder-art'},
+      icon(kind === 'test' ? 'test' : 'files', 'line-icon')),
     el('span', {class: 'course-folder-entry-copy'},
       el('strong', {}, name), el('small', {}, count)),
     el('span', {class: 'course-folder-arrow', 'aria-hidden': 'true'}, '›'));
@@ -582,22 +583,81 @@ export function materialFolderBrowser(folders, items, renderItems, {
   return browser;
 }
 
-function testRows(ctx, items, courseId) {
-  return entries(items, 'No practice tests have been published for this course yet.', test => {
-    const leaderboard = test.live && Date.parse(test.expiresAt) <= Date.now() ?
+function testFolderBrowser(ctx, folders, tests, courseId) {
+  const folderIds = new Set(folders.map(folder => folder.id));
+  const children = new Map();
+  const itemGroups = new Map();
+  for (const folder of folders) {
+    const parentId = folderIds.has(folder.parentId) ? folder.parentId : '';
+    if (!children.has(parentId)) children.set(parentId, []);
+    children.get(parentId).push(folder);
+  }
+  for (const test of tests) {
+    const folderId = folderIds.has(test.folderId) ? test.folderId : '';
+    if (!itemGroups.has(folderId)) itemGroups.set(folderId, []);
+    itemGroups.get(folderId).push(test);
+  }
+  const browser = el('div', {class: 'course-folder-browser test-folder-browser'});
+
+  function testCard(test) {
+    const available = test.live && Date.parse(test.expiresAt) <= Date.now();
+    const leaderboard = available ?
       link('Leaderboard', `#leaderboard/${idPart(courseId)}/${idPart(test.id)}`,
-        'button secondary test-series-action test-series-leaderboard') : null;
-    leaderboard?.prepend(icon('leaderboard', 'line-icon'));
-    return el('div', {class: 'test-series-row'},
-      el('div', {}, link(test.title, `#test/${idPart(courseId)}/${idPart(test.id)}`, 'material-link'),
-        test.live ? el('span', {class: 'badge live-badge'},
-          `Live · ${formatDate(test.startsAt)} IST · ${test.durationMinutes} min`) : null),
-      el('div', {class: 'actions test-row-actions'},
+        'button secondary test-series-action test-series-leaderboard') :
+      button('Leaderboard', 'secondary test-series-action test-series-leaderboard');
+    if (!available) {
+      leaderboard.disabled = true;
+      leaderboard.title = test.live ? 'Available after the live test ends' : 'Available for live tests only';
+      leaderboard.setAttribute('aria-label', `Leaderboard: ${leaderboard.title}`);
+    }
+    leaderboard.prepend(icon('leaderboard', 'line-icon'));
+    return el('article', {class: 'test-folder-card'},
+      el('div', {class: 'test-folder-card-heading'},
+        el('span', {class: 'test-folder-card-icon', 'aria-hidden': 'true'}, icon('test', 'line-icon')),
+        el('div', {class: 'test-folder-card-copy'},
+          el('h3', {tabindex: '-1'}, test.title),
+          test.live ? el('span', {class: 'badge live-badge'},
+            `Live · ${formatDate(test.startsAt)} IST · ${test.durationMinutes} min`) :
+            el('span', {class: 'muted'}, 'Mock test'))),
+      el('div', {class: 'test-folder-detail-meta'},
+        el('span', {class: 'test-folder-question-count'},
+          `${test.questionCount} ${test.questionCount === 1 ? 'question' : 'questions'}`),
+        firstAttemptScore(test.firstAttempt)),
+      el('div', {class: 'actions test-folder-actions'},
         leaderboard,
         test.questionPaperDownload && test.completedAttempt ? questionPaperButton(ctx, test) : null,
-        firstAttemptScore(test.firstAttempt),
-        iconStartTest(courseId, test.id)));
-  });
+        iconStartTest(courseId, test.id)),
+      !available ? el('p', {class: 'test-leaderboard-note'}, leaderboard.title) : null);
+  }
+
+  function openTest(test, folderId, path) {
+    const back = button('', 'secondary test-folder-detail-back');
+    back.prepend(icon('back', 'line-icon'));
+    back.setAttribute('aria-label', 'Back to tests');
+    back.title = 'Back to tests';
+    back.addEventListener('click', () => show(folderId, path, true));
+    browser.replaceChildren(back, testCard(test));
+    browser.querySelector('.test-folder-card h3')?.focus();
+  }
+
+  function show(folderId = '', path = [], focusHeading = false) {
+    const subfolders = [...(children.get(folderId) || [])].sort((a, b) => a.name.localeCompare(b.name));
+    const items = itemGroups.get(folderId) || [];
+    const entries = el('div', {class: 'course-folder-entries'},
+      subfolders.map(folder => materialFolderEntry(folder.name,
+        (children.get(folder.id) || []).length + (itemGroups.get(folder.id) || []).length,
+        () => show(folder.id, [...path, {id: folderId, name: folder.name}], true), 'folder', 'item')),
+      items.map(test => materialFolderEntry(test.title, test.questionCount,
+        () => openTest(test, folderId, path), 'test', 'question')));
+    const back = path.length ? folderBackButton(() => show(path[path.length - 1].id, path.slice(0, -1), true)) : null;
+    browser.replaceChildren(
+      ...(back ? [back, el('h3', {class: 'course-folder-heading', tabindex: '-1'}, path[path.length - 1].name)] : []),
+      ...(subfolders.length || items.length ? [entries] :
+        [el('p', {class: 'course-folder-empty'}, 'No tests in this folder yet.')]));
+    if (focusHeading) (browser.querySelector('.course-folder-heading') || browser.querySelector('.course-folder-entry'))?.focus();
+  }
+  show();
+  return browser;
 }
 
 export function showContentLibrary(main, ctx, me, kind, action) {
@@ -684,13 +744,10 @@ export function showContentLibrary(main, ctx, me, kind, action) {
         if (restore) card.dataset.restoreMaterials = 'true';
         return card;
       }
-      const testContent = folderTree(material.folders?.filter(folder => folder.kind === 'tests'),
-        config.item === 'tests' ? material.tests : material[config.item],
-        folderItems => config.item === 'tests' ? testRows(ctx, folderItems, course.id) :
-          entries(folderItems, config.empty, item => el('div', {class: 'test-series-row'},
-            el('strong', {}, item.title))));
       if (config.item === 'tests') {
         const tests = material.tests || [];
+        const testContent = testFolderBrowser(ctx, material.folders?.filter(folder => folder.kind === 'tests') || [],
+          tests, course.id);
         const cover = coverGallery(course, 'catalog-course-cover') ||
           el('div', {class: `catalog-course-cover catalog-course-placeholder alt-${index % 3}`},
             icon('test', 'line-icon'));
@@ -726,7 +783,7 @@ export function showContentLibrary(main, ctx, me, kind, action) {
         el('span', {class: 'folder-icon', 'aria-hidden': 'true'}, libraryIcon()),
         el('div', {class: 'library-folder-content'},
           el('h2', {}, course.title),
-          config.item === 'tests' ? testContent : entries(material[config.item], config.empty, item => {
+          entries(material[config.item], config.empty, item => {
             const leaderboard = item.live && Date.parse(item.expiresAt) <= Date.now() ?
               link('Leaderboard', `#leaderboard/${idPart(course.id)}/${idPart(item.id)}`,
                 'button secondary test-series-action test-series-leaderboard') : null;
@@ -1036,7 +1093,7 @@ function showMaterials(access, testAccess, ctx, path, id, query, title) {
     const discussion = courseDiscussion(ctx, path, messages);
     const testFolders = folders.filter(folder => folder.kind === 'tests');
     const contentFolders = folders.filter(folder => folder.kind === 'content');
-    const testsContent = folderTree(testFolders, tests, items => testRows(ctx, items, id));
+    const testsContent = testFolderBrowser(ctx, testFolders, tests, id);
     const studyItems = [...books, ...videos];
     const courseContent = materialFolderBrowser(contentFolders, studyItems, (items, navigation = {}) => {
       const bookIds = new Set(books.map(book => book.id));

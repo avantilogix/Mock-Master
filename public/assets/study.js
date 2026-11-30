@@ -1,6 +1,6 @@
 import {coverGallery} from './publishing-media.js';
 import {api} from './services.js';
-import {pdfReader} from './ebooks.js?v=pdf-reader-minimal-v2';
+import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
 import {downloadMessage, downloadQuestionPaper, saveResultDownload, saveControl} from './saved-content.js?v=merge-resolved-v1';
 import {backLink, button, el, empty, heading, icon, idPart, link, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
 
@@ -25,6 +25,32 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
       return;
     }
     const session = await api(`${path}/start`, {ctx, auth: true, method: 'POST'});
+    let sessionChannel = null;
+    if (typeof BroadcastChannel === 'function') {
+      sessionChannel = new BroadcastChannel('mission-selection-exam-session');
+      const tabId = `${Date.now().toString().padStart(16, '0')}:${Math.random().toString(36).slice(2)}`;
+      let anotherTabOwnsSession = false;
+      const announceSession = () => sessionChannel.postMessage({type: 'claim', sessionId: session.id, tabId});
+      sessionChannel.addEventListener('message', event => {
+        if (event.data?.type !== 'claim' || event.data.sessionId !== session.id || event.data.tabId === tabId) return;
+        if (event.data.tabId < tabId) anotherTabOwnsSession = true;
+        else announceSession();
+      });
+      announceSession();
+      await new Promise(resolve => setTimeout(resolve, 150));
+      if (!ctx.current()) {
+        sessionChannel.close();
+        return;
+      }
+      if (anotherTabOwnsSession) {
+        sessionChannel.close();
+        main.replaceChildren(back(), ...heading('Test already open in another tab'),
+          el('p', {class: 'status', role: 'status'},
+            'Continue in the other tab to keep your answers and avoid submitting the same attempt twice.'));
+        return;
+      }
+      ctx.signal.addEventListener('abort', () => sessionChannel.close(), {once: true});
+    }
     let current = 0;
     const answers = test.questions.map((_, index) =>
       Number.isInteger(session.answers?.[index]) ? session.answers[index] : null);
@@ -199,6 +225,7 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
       try {
         const result = await api(`${path}/submit`, {ctx, auth: true, method: 'POST', json: {answers}});
         finished = true;
+        sessionChannel?.close();
         releaseNavigation();
         try { sessionStorage.removeItem(guardKey); }
         catch (error) { console.error('Could not clear exam visibility state:', error); }
@@ -216,6 +243,49 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
           ...(result.sectionScores || []).map(section => el('article', {},
             el('strong', {}, section.section), el('span', {}, `${section.score}/${section.total}`),
             el('small', {}, `${section.correct} correct · ${section.wrong} incorrect · ${section.unanswered} unattempted`))));
+        const correctAnswers = result.correctAnswers;
+        const hasValidAnswerKey = Array.isArray(correctAnswers) && correctAnswers.length === test.questions.length &&
+          correctAnswers.every((answer, index) =>
+            Number.isInteger(answer) && answer >= 0 && answer < test.questions[index].options.length);
+        const questionReview = hasValidAnswerKey ?
+          el('section', {class: 'question-review', 'aria-labelledby': 'question-review-heading'},
+            el('div', {class: 'question-review-heading'},
+              el('div', {}, el('h3', {id: 'question-review-heading'}, 'Question-by-question review'),
+                el('p', {}, 'See your response and the correct answer for every question.'))),
+            el('div', {class: 'question-review-list'},
+              ...test.questions.map((question, index) => {
+                const selected = answers[index];
+                const correctAnswer = correctAnswers[index];
+                const correct = selected === correctAnswer;
+                const unanswered = selected === null;
+                const state = correct ? 'correct' : unanswered ? 'unattempted' : 'incorrect';
+                const statusLabel = correct ? 'Correct' : unanswered ? 'Unattempted' : 'Incorrect';
+                const options = el('div', {class: 'question-review-options'},
+                  ...question.options.map((option, optionIndex) => {
+                    const isCorrect = optionIndex === correctAnswer;
+                    const isSelected = optionIndex === selected;
+                    const classes = ['question-review-option'];
+                    if (isCorrect) classes.push('is-correct-answer');
+                    if (isSelected && !isCorrect) classes.push('is-selected-incorrect');
+                    const tags = [];
+                    if (isSelected) tags.push(el('span', {class: 'question-review-tag is-your-answer'}, 'Your answer'));
+                    if (isCorrect) tags.push(el('span', {class: 'question-review-tag is-correct-tag'}, 'Correct answer'));
+                    return el('div', {class: classes.join(' ')},
+                      el('span', {class: 'question-review-letter'}, String.fromCharCode(65 + optionIndex)),
+                      el('span', {class: 'question-review-option-text'}, option),
+                      tags.length ? el('span', {class: 'question-review-tags'}, ...tags) : null);
+                  }));
+                return el('article', {class: `question-review-card is-${state}`},
+                  el('div', {class: 'question-review-card-heading'},
+                    el('span', {class: 'question-review-number'}, `Question ${question.questionNumber ?? index + 1}`),
+                    el('span', {class: 'question-review-status'}, statusLabel),
+                    question.section ? el('span', {class: 'question-review-section'}, question.section) : null),
+                  el('p', {class: 'question-review-prompt'}, question.prompt),
+                  unanswered ? el('p', {class: 'question-review-unanswered'}, 'You did not select an answer.') : null,
+                  options);
+              }))) :
+          el('p', {class: 'question-review-unavailable status', role: 'status'},
+            'Your test was submitted and your score was saved, but detailed review is unavailable from the current server version.');
         const resultAction = (label, iconName, className, href) => {
           const control = href ? link('', href, className) : button('', className);
           control.replaceChildren(icon(iconName, 'line-icon'), el('span', {}, label));
@@ -244,7 +314,7 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
             el('p', {class: 'leaderboard-locked'}, `Leaderboard unlocks ${new Date(test.expiresAt).toLocaleString('en-IN', {
               timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short'
             })} IST.`) : null,
-          resultActions, feedback));
+          questionReview, resultActions, feedback));
         returnButton.addEventListener('click', () => {
           location.hash = backTarget;
         });
@@ -260,6 +330,26 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
         }
         resultTitle.focus();
       } catch (error) {
+        if (error.message === 'Start the test before submitting.') {
+          submitted = true;
+          submit.disabled = true;
+          retrySubmission.hidden = true;
+          clearInterval(timerId);
+          say(feedback, 'This test attempt is no longer active. It may have been submitted in another tab. Reload the test to check its current state.', true);
+          const reload = button('Reload test', 'secondary');
+          reload.addEventListener('click', () => location.reload());
+          feedback.append(' ', reload);
+          return;
+        }
+        if (finished) {
+          console.error('Could not render the submitted test result:', error);
+          submitted = true;
+          submit.disabled = true;
+          retrySubmission.hidden = true;
+          clearInterval(timerId);
+          say(feedback, 'Your test was submitted and saved, but the result could not be fully displayed. Reload this page to check it.', true);
+          return;
+        }
         submitted = false;
         if (visibilityState.pending) {
           retrySubmission.hidden = false;
