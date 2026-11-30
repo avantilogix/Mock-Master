@@ -1,4 +1,7 @@
 import {api} from './services.js';
+import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
+import {visibilitySelect} from './visibility.js';
+import {courseAnalyticsPanel} from './course-analytics.js';
 import {publishedManager, weekdays} from './admin-manage.js?v=merge-resolved-v1';
 import {freeMaterialsAdmin} from './free-materials.js';
 import {adminContentForm} from './reports.js?v=refresh-icons-v3';
@@ -58,6 +61,48 @@ export function showAdmin(main, ctx, folderTarget = null) {
         el('strong', {}, String(value)), el('small', {}, hint)))));
   });
   const get = path => api(path, {ctx, auth: true});
+  const comingCover = coverPicker(ctx, {single: true, required: true, label: 'Upload Course Image'});
+  const comingPreview = el('div', {class: 'coming-soon-preview'});
+  const comingSave = button('Save Image', null, 'submit');
+  const comingRemove = button('Remove Image', 'secondary');
+  comingRemove.hidden = true;
+  const comingFeedback = status();
+  const comingFields = el('fieldset', {class: 'upload-fields'}, comingCover.node,
+    comingPreview, el('div', {class: 'actions'}, comingSave, comingRemove));
+  const comingForm = el('form', {class: 'coming-soon-form'}, comingFields, comingFeedback);
+  const showComingImage = image => {
+    comingPreview.replaceChildren(...(image ? [el('img', {class: 'cover-photo',
+      src: `/api/publishing-images/${encodeURIComponent(image)}`, alt: 'Coming Soon course image'})] : []));
+    comingRemove.hidden = !image;
+  };
+  const loadComingImage = async () => {
+    const {image} = await api('/coming-soon-course', {ctx});
+    showComingImage(image);
+  };
+  const comingPanel = panel('Coming Soon Courses', comingForm);
+  bindForm(comingForm, comingSave, comingFeedback, async () => {
+    comingFields.disabled = true;
+    try {
+      const [image] = await comingCover.upload();
+      await api('/admin/coming-soon-course', {ctx, auth: true, method: 'PUT', json: {image}});
+      showComingImage(image);
+      comingCover.clear();
+      say(comingFeedback, 'Course image saved. It is now visible in Explore courses.');
+    } finally {
+      comingFields.disabled = false;
+    }
+  }, 'Uploading and saving image...');
+  comingRemove.addEventListener('click', () => run(comingRemove, comingFeedback, async () => {
+    comingFields.disabled = true;
+    try {
+      await api('/admin/coming-soon-course', {ctx, auth: true, method: 'DELETE'});
+      comingCover.clear();
+      showComingImage(null);
+      say(comingFeedback, 'Course image removed from Explore courses.');
+    } finally {
+      comingFields.disabled = false;
+    }
+  }, 'Removing image...'));
   let manager;
   const publishes = /^\/admin\/(videos|physical-books|content\/|courses|seed-samples|timetable)/;
   const post = async (path, body) => {
@@ -220,15 +265,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
       const receipt = request.status === 'approved' && request.type === 'course' ?
         button('Download Receipt', 'secondary') : null;
       receipt?.addEventListener('click', () => run(receipt, feedback, async () => {
-        const token = await ctx.user.getIdToken();
-        const response = await fetch(`/api/admin/payments/${idPart(request.id)}/receipt.pdf`,
-          {headers: {Authorization: ['Bearer', token].join(' ') }});
-        if (!response.ok) throw new Error(`Could not download receipt (${response.status}).`);
-        const url = URL.createObjectURL(await response.blob());
-        const anchor = el('a', {href: url, download: `${request.course}-receipt.pdf`});
-        document.body.append(anchor); anchor.click(); anchor.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        say(feedback, 'Receipt downloaded.');
+        say(feedback, downloadMessage(await savePdfDownload(ctx, `/admin/payments/${idPart(request.id)}/receipt.pdf`,
+          `${request.course} - Purchase Receipt`)));
       }, 'Preparing receipt…'));
       const initials = request.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
       if (receipt) receipt.classList.add('payment-receipt-action');
@@ -525,24 +563,27 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const price = rupeeInput();
   const expiresOn = el('input', {type: 'date', required: ''});
   const downloadsEnabled = el('input', {type: 'checkbox'});
+  const courseVisibility = visibilitySelect();
   const covers = ctx.publishingMedia ? coverPicker(ctx) : null;
   const create = button('Create Live Course', null, 'submit');
   const courseStatus = status();
   const createForm = el('form', {}, field('Course Title', title), field('Description', description),
-    field('Price (₹)', price, PRICE_HINT),
+    field('Price (₹)', price, PRICE_HINT), field('Course Visibility', courseVisibility),
     el('label', {class: 'choice'}, downloadsEnabled, 'Allow students to download course PDFs and chapter videos'),
     covers?.node,
     covers ? field('Course Expiry Date', expiresOn, 'Purchases and study access end at midnight India time after this date.') : null,
     create, courseStatus);
   bindForm(createForm, create, courseStatus, async () => {
     const images = await covers?.upload();
+    const isVisible = courseVisibility.value === 'show';
     await post('/admin/courses', {json: {title: textValue(title, 'Title'), description: textValue(description, 'Description'),
-      price: toPaise(price), expiresOn: covers ? expiresOn.value : undefined, downloadsEnabled: downloadsEnabled.checked, images}});
+      price: toPaise(price), expiresOn: covers ? expiresOn.value : undefined,
+      isVisible, downloadsEnabled: downloadsEnabled.checked, images}});
     createForm.reset();
     covers?.clear();
     try {
       await refresh();
-      say(courseStatus, 'Course created and available in the catalog.');
+      say(courseStatus, isVisible ? 'Course created and available in the catalog.' : 'Course created as HIDE. Existing purchases remain safe.');
     } catch (error) {
       if (error.name === 'AbortError') throw error;
       say(courseStatus, 'Course created. Reload this workspace to refresh the course list.', true);
@@ -565,7 +606,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   main.append(paymentPanel,
   panel('Quick Start', el('p', {class: 'muted'},
     'Add or refresh three ready-made missions with mock tests and protected starter books.'), samples, sampleStatus),
-  panel('Create a Course', createForm), content,
+  panel('Create a Course', createForm), comingPanel, content,
   panel('Manage Published Content', el('p', {class: 'muted'},
     'See everything you have published with its date. Edit details or delete items students should no longer see.'), manager.node));
   loadPayments();
@@ -622,6 +663,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   let freeTestMode = false;
   if (folderTarget) testCourse.disabled = true;
   const testTitle = el('input', {required: '', maxlength: '120'});
+  const testVisibility = visibilitySelect();
   rule(editor, value => {
     try { questionData(value); return ''; } catch (error) { return error.message; }
   });
@@ -679,7 +721,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   updateCreationMethod();
   const testStatus = status();
   const testFields = el('fieldset', {class: 'upload-fields publish-test-fields'}, testField, field('Test Title', testTitle),
-    testTypeField, liveFields,
+    testTypeField, field('Test Visibility', testVisibility), liveFields,
     field('Duration (minutes)', durationMinutes, 'Used for every attempt.'),
     field('Marks Per Correct Answer', marksPerQuestion),
     field('Negative Mark Per Wrong Answer', negativeMark),
@@ -695,7 +737,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
     testFields.disabled = creationMethod.disabled = importButton.disabled = true;
     try {
       await post(freeTestMode ? '/admin/free-tests' : `/admin/courses/${idPart(testCourse.value)}/tests`, {json: {
-        title: textValue(testTitle, 'Test title'), questions, live: !sectionWise && testType.value === 'live',
+        title: textValue(testTitle, 'Test title'), questions, isVisible: testVisibility.value === 'show',
+        live: !sectionWise && testType.value === 'live',
         ...(folderTarget && !freeTestMode ? {folderId: folderTarget.folderId} : {}),
         startsAt: !sectionWise && testType.value === 'live' ? startsAt.value : undefined,
         expiresAt: !sectionWise && testType.value === 'live' ? expiresAt.value : undefined,
@@ -868,6 +911,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const workspace = el('div', {class: 'admin-workspace'});
   const menu = el('div', {class: 'admin-area-grid'});
   const freeMaterials = freeMaterialsAdmin(ctx);
+  const courseAnalytics = courseAnalyticsPanel(ctx);
   const openList = ({label, managerType, list, add, addLabel, onOpen}) => {
     if (!list) return;
     const toolbar = el('div', {class: 'admin-section-toolbar'},
@@ -922,6 +966,19 @@ export function showAdmin(main, ctx, folderTarget = null) {
     if (add) add.hidden = true;
   };
   const areas = [
+    {label: 'Course-Wise Analytics', description: 'Purchases and revenue by course', icon: 'progress',
+      open: () => openList({label: 'Course-Wise Analytics', list: courseAnalytics.node, onOpen: courseAnalytics.reload})},
+    {label: 'Coming Soon Courses', description: 'Upload or replace the Home course image', icon: 'course-stack',
+      open: () => openList({label: 'Coming Soon Courses', list: comingPanel,
+        onOpen: () => run(comingSave, comingFeedback, async () => {
+          comingFields.disabled = true;
+          try {
+            await loadComingImage();
+            say(comingFeedback, '');
+          } finally {
+            comingFields.disabled = false;
+          }
+        }, 'Loading image...')})},
     {label: 'Free Study Material', description: 'Publish free PDFs and manage downloads', icon: 'book-open',
       open: () => openList({label: 'Free Study Material', list: freeMaterials.list, add: freeMaterials.add,
         addLabel: 'Add Free Study Material', onOpen: freeMaterials.reload})},
@@ -973,8 +1030,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
   ];
   const showOverview = () => {
     const groups = [
-      ['Learning', ['Courses', 'Mock Tests', 'Free Test Series', 'Study Materials', 'Free Study Material', 'Learning Resources']],
-      ['Commerce', ['Course Payments', 'E-Books', 'Physical Books', 'Book Orders', 'Payment Settings']],
+      ['Learning', ['Courses', 'Coming Soon Courses', 'Mock Tests', 'Free Test Series', 'Study Materials', 'Free Study Material', 'Learning Resources']],
+      ['Commerce', ['Course Payments', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders', 'Payment Settings']],
       ['Operations', ['YouTube Videos', 'Timetable', 'Students', 'Support', 'Social Links']],
     ];
     menu.replaceChildren(...groups.map(([label, names]) => el('section', {class: 'admin-area-group'},

@@ -14,12 +14,15 @@ import { paymentReference, upiDetails, upiPaymentUri } from './manual-payments.j
 import { sampleBookPdf, sampleCourses, sampleResources } from './sample-data.js';
 import { registerVideoFileRoute, registerVideoRoutes } from './chapter-videos.js';
 import { registerPublishedRoutes } from './published.js';
-import { courseCutoff, expiryInput, publishingMedia, requireActive, visibleCourses } from './publishing-media.js';
+import { comingSoonCourses, courseCutoff, expiryInput, publishingMedia, requireActive, visibleCourses } from './publishing-media.js';
+import { sendPdfDownload } from './protected-pdf.js';
 import { currentAffairs } from './current-affairs.js';
-import { registerWorkspaceRoutes } from './workspace-routes.js';
-import { chapterInput, folderView, idInput, validateFolderSnapshot } from './workspace.js';
+import { firebaseFreeMaterialWorkspace, freeMaterialFolders, registerWorkspaceRoutes } from './workspace-routes.js';
+import { chapterInput, folderView, idInput, validateFolderSnapshot, validateItemFolder } from './workspace.js';
 import { approvedCourseOrder, isPublicResourceTest, legacyCourseOrder } from './course-entitlements.js';
 import { rankFirstAttempts } from './attempt-ranking.js';
+import {registerVisibilityRoutes, visibilityInput} from './visibility.js';
+import {courseAnalytics, emailInput} from './course-analytics.js';
 
 initializeApp();
 
@@ -255,6 +258,7 @@ function publicCourse(item) {
     description: item.description,
     price: item.price,
     downloadsEnabled: Boolean(item.downloadsEnabled),
+    isVisible: item.isVisible !== false,
     images: item.images || [],
     expiresOn: item.expiresOn || '',
     expired: (courseCutoff(item.expiresOn) ?? Infinity) <= Date.now(),
@@ -269,7 +273,7 @@ async function course(id) {
 
 async function courseForSale(id) {
   const item = await course(id);
-  if (item.publicLearning || item.archived) fail(404, 'Course not found.');
+  if (item.publicLearning || item.archived || item.isVisible === false) fail(404, 'Course not found.');
   return item;
 }
 
@@ -284,7 +288,10 @@ async function requirePurchase(user, courseId, allowAdmin = true) {
   if (allowAdmin && user.admin) return null;
   if (item.archived) fail(404, 'Course not found.');
   const cutoff = requireActive(item);
-  if (!await owned(user.uid, courseId)) fail(403, 'Purchase this course to unlock it.');
+  if (!await owned(user.uid, courseId)) {
+    if (item.isVisible === false) fail(404, 'Course not found.');
+    fail(403, 'Purchase this course to unlock it.');
+  }
   return cutoff;
 }
 
@@ -450,7 +457,8 @@ function createApp() {
     res.type('svg').send(await QRCode.toString(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }));
   });
   api.get('/courses/:id/reviews', async (req, res) => {
-    await courseForSale(req.params.id);
+    const selected = await course(req.params.id);
+    if (selected.archived || selected.publicLearning) fail(404, 'Course not found.');
     const reviews = (await db.collection('reviews').where('course', '==', req.params.id).get()).docs.map(value);
     const output = await Promise.all(reviews.sort(byNewest).slice(0, 100).map(async review => {
       const student = value(await db.collection('students').doc(review.uid).get());
@@ -481,6 +489,12 @@ function createApp() {
   });
 
   const media = publishingMedia(api, { bucket, processDocument });
+  const comingSoonRef = db.collection('settings').doc('coming-soon-course');
+  const comingSoon = comingSoonCourses(api, { media,
+    read: async () => value(await comingSoonRef.get())?.image,
+    save: image => comingSoonRef.set({ image }),
+    remove: () => comingSoonRef.delete(),
+  });
   const affairs = currentAffairs(api, { db, bucket, value, text, processDocument });
   registerVideoFileRoute(api, { db, bucket, value, requirePurchase, videoUser: async uid => {
     const student = value(await db.collection('students').doc(uid).get());
@@ -515,6 +529,7 @@ function createApp() {
     res.json({
       uid,
       name: student?.name || '',
+      email: student?.email || '',
       phone,
       admin: isAdmin,
       examPreference: student?.examPreference || '',
@@ -531,6 +546,7 @@ function createApp() {
     const student = value(await ref.get()) || {};
     const updates = {
       name: req.body?.name === undefined ? student.name || '' : text(req.body.name, 'Name', 100),
+      ...(req.body?.email !== undefined ? {email: emailInput(req.body.email)} : {}),
       examPreferences: req.body?.examPreferences === undefined ? examPreferences(
         student.examPreferences || (student.examPreference ? student.examPreference.split(',') : [])) :
         examPreferences(req.body.examPreferences),
@@ -668,7 +684,7 @@ function createApp() {
       String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)))) {
       if (!firstByTest.has(attempt.test)) firstByTest.set(attempt.test, attempt);
     }
-    const tests = rawTests.map(item => ({ id: item.id, title: item.title, folderId: item.folderId ?? null, live: Boolean(item.live),
+    const tests = rawTests.filter(item => req.user.admin || item.isVisible !== false).map(item => ({ id: item.id, title: item.title, folderId: item.folderId ?? null, live: Boolean(item.live),
       startsAt: item.startsAt || '', expiresAt: item.expiresAt || '', durationMinutes: item.durationMinutes || 0,
       questionPaperDownload: Boolean(item.questionPaperDownload),
       completedAttempt: firstByTest.has(item.id),
@@ -687,6 +703,14 @@ function createApp() {
       return { name: student?.name || 'Student', text: message.text };
     }));
     res.json({ downloadsEnabled: Boolean(selected.downloadsEnabled), tests, books, videos, folders, messages: namedMessages.reverse() });
+  });
+  api.get('/my-courses', async (req, res) => {
+    const orders = (await db.collection('orders').where('uid', '==', req.user.uid).get()).docs.map(value)
+      .filter(approvedCourseOrder);
+    const items = await Promise.all([...new Set(orders.map(order => order.course))].map(id =>
+      db.collection('courses').doc(id).get()));
+    res.json(items.map(value).filter(item => item && !item.publicLearning && !item.archived)
+      .sort(byNewest).map(publicCourse));
   });
   api.post('/courses/:id/messages', async (req, res) => {
     const { id } = await course(req.params.id);
@@ -775,7 +799,7 @@ function createApp() {
         transaction.get(referralRef), transaction.get(db.collection('courses').doc(id)),
       ]);
       const currentCourse = value(courseSnapshot);
-      if (!currentCourse || currentCourse.archived) fail(404, 'Course not found.');
+      if (!currentCourse || currentCourse.archived || currentCourse.isVisible === false) fail(404, 'Course not found.');
       requireActive(currentCourse);
       const { price } = currentCourse;
       const existingOrders = orderSnapshots.docs.map(value);
@@ -896,8 +920,11 @@ function createApp() {
   }
   const freeMaterialView = item => ({
     id: item.id, title: item.title, pages: item.pages, downloadsEnabled: Boolean(item.downloadsEnabled),
-    createdAt: item.createdAt,
+    folderId: item.folderId ?? null, createdAt: item.createdAt, updatedAt: item.updatedAt || item.createdAt,
   });
+  const freeWorkspace = firebaseFreeMaterialWorkspace({db, bucket, value, view: freeMaterialView});
+  const freeFoldersApi = freeMaterialFolders(api, freeWorkspace);
+  freeFoldersApi.publicRoutes();
   api.get('/free-materials', async (_req, res) => {
     const items = await queryCollection('freeMaterials');
     res.json(items.sort(byNewest).map(freeMaterialView));
@@ -924,7 +951,14 @@ function createApp() {
     if (!item || item.deleting) fail(404, 'Test not found.');
     return item;
   }
-  async function requireTestAccess(user, item) {
+  async function requireTestAccess(user, item, existing = '') {
+    if (item.isVisible === false && !user.admin) {
+      const active = existing ? await db.collection('examSessions').where('uid', '==', user.uid)
+        .where('test', '==', item.id).where('active', '==', true).limit(1).get() : null;
+      const completed = existing === 'history' && (!active || active.empty) ?
+        await db.collection('attempts').where('uid', '==', user.uid).where('test', '==', item.id).limit(1).get() : null;
+      if ((!active || active.empty) && (!completed || completed.empty)) fail(404, 'Test not found.');
+    }
     if (item.course === FREE_TEST_COURSE_ID) {
       if (!item.published && !user.admin) fail(404, 'Test not found.');
       return;
@@ -942,7 +976,7 @@ function createApp() {
       db.collection('attempts').where('uid', '==', req.user.uid).get(),
     ]);
     const mine = attempts.docs.map(value);
-    res.json(snapshot.docs.map(value).filter(item => item.published && !item.deleting).sort(byNewest).map(item => {
+    res.json(snapshot.docs.map(value).filter(item => item.published && !item.deleting && item.isVisible !== false).sort(byNewest).map(item => {
       const testAttempts = mine.filter(attempt => attempt.test === item.id);
       const first = testAttempts
         .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || a.id.localeCompare(b.id))[0];
@@ -955,7 +989,7 @@ function createApp() {
   });
   api.get('/tests/:id', async (req, res) => {
     const item = await test(req.params.id);
-    await requireTestAccess(req.user, item);
+    await requireTestAccess(req.user, item, 'active');
     const attempts = (await db.collection('attempts').where('uid', '==', req.user.uid)
       .where('test', '==', item.id).get()).size;
     const now = Date.now();
@@ -992,7 +1026,7 @@ function createApp() {
   });
   api.post('/tests/:id/start', async (req, res) => {
     const item = await test(req.params.id);
-    await requireTestAccess(req.user, item);
+    await requireTestAccess(req.user, item, 'active');
     const attempts = (await db.collection('attempts').where('uid', '==', req.user.uid)
       .where('test', '==', item.id).get()).size;
     const nowMs = Date.now();
@@ -1022,6 +1056,7 @@ function createApp() {
           answers: Array.isArray(session.answers) ? session.answers : [],
           marked: Array.isArray(session.marked) ? session.marked : []};
       }
+      if (current.data().isVisible === false && !req.user.admin) fail(404, 'Test not found.');
       const id = randomUUID();
       const startedAt = new Date().toISOString();
       tx.create(db.collection('examSessions').doc(id), {
@@ -1033,7 +1068,7 @@ function createApp() {
     res.status(existing ? 200 : 201).json(session);
   });
   api.put('/tests/:id/progress', async (req, res) => {
-    await requireTestAccess(req.user, await test(req.params.id));
+    await requireTestAccess(req.user, await test(req.params.id), 'active');
     const active = await db.collection('examSessions').where('uid', '==', req.user.uid)
       .where('test', '==', req.params.id).where('active', '==', true).limit(1).get();
     if (active.empty) fail(409, 'Start the test before saving progress.');
@@ -1045,7 +1080,7 @@ function createApp() {
   });
   api.post('/tests/:id/submit', async (req, res) => {
     const item = await test(req.params.id);
-    await requireTestAccess(req.user, item);
+    await requireTestAccess(req.user, item, 'active');
     const { answers } = req.body ?? {};
     const questions = item.questions;
     if (!Array.isArray(answers) || answers.length !== questions.length ||
@@ -1125,7 +1160,7 @@ function createApp() {
     const [selectedTest, selectedCourse, student] = await Promise.all([
       test(attempt.test), course(attempt.course), db.collection('students').doc(req.user.uid).get(),
     ]);
-    await requireTestAccess(req.user, selectedTest);
+    await requireTestAccess(req.user, selectedTest, 'history');
     const linkedResource = selectedTest.resourceId ?
       value(await db.collection('resources').doc(selectedTest.resourceId).get()) : null;
     const questions = selectedTest.questions;
@@ -1135,18 +1170,20 @@ function createApp() {
     const ranked = (await db.collection('attempts').where('test','==',attempt.test).get()).docs.map(value)
       .filter(item => !selectedTest.live || Date.parse(item.createdAt) <= Date.parse(selectedTest.expiresAt));
     const rank = rankFirstAttempts(ranked).find(item => item.uid === req.user.uid)?.rank;
-    res.type('pdf').attachment(`${selectedTest.title}-result.pdf`).send(
-      await buildResultPdf({student:value(student) || {phone:req.user.phone}, attempt,
+    const pdf = await buildResultPdf({student:value(student) || {phone:req.user.phone}, attempt,
         course: linkedResource ? {...selectedCourse, title: linkedResource.title} : selectedCourse,
-        test:selectedTest, rank}));
+        test:selectedTest, rank});
+    await sendPdfDownload(req, res, pdf, `${selectedTest.title}-result.pdf`,
+      {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/courses/:id/receipt.pdf', async (req, res) => {
     const snapshots = (await db.collection('orders').where('uid','==',req.user.uid).where('course','==',req.params.id).get()).docs.map(value);
     const order = snapshots.find(approvedCourseOrder);
     if (!order) fail(404, 'Approved purchase receipt not found.');
     const [selectedCourse, student] = await Promise.all([course(req.params.id), db.collection('students').doc(req.user.uid).get()]);
-    res.type('pdf').attachment(`${selectedCourse.title}-receipt.pdf`).send(
-      await buildReceiptPdf({student:value(student) || {phone:req.user.phone}, order, course:selectedCourse}));
+    await sendPdfDownload(req, res,
+      await buildReceiptPdf({student:value(student) || {phone:req.user.phone}, order, course:selectedCourse}),
+      `${selectedCourse.title}-receipt.pdf`, {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/receipts', async (req, res) => {
     const orders = (await db.collection('orders').where('uid','==',req.user.uid).get()).docs.map(value)
@@ -1161,17 +1198,18 @@ function createApp() {
   });
   api.get('/tests/:id/question-paper.pdf', async (req, res) => {
     const item = await test(req.params.id);
-    await requireTestAccess(req.user, item);
+    await requireTestAccess(req.user, item, 'history');
     if (!item.questionPaperDownload) fail(403, 'Question paper download is disabled by the admin.');
     const attempt = await db.collection('attempts').where('uid', '==', req.user.uid)
       .where('test', '==', item.id).limit(1).get();
     if (attempt.empty) fail(403, 'Complete your first test attempt before downloading the question paper.');
     const pdf = await questionPaperPdf(item, req.user.phone);
-    res.type('pdf').attachment(`${item.title.replace(/[^a-z0-9 ._-]+/gi, '_')}-question-paper.pdf`).send(pdf);
+    await sendPdfDownload(req, res, pdf, `${item.title.replace(/[^a-z0-9 ._-]+/gi, '_')}-question-paper.pdf`,
+      {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/tests/:id/leaderboard', async (req, res) => {
     const item = await test(req.params.id);
-    await requireTestAccess(req.user, item);
+    await requireTestAccess(req.user, item, 'history');
     if (!item.live) fail(404, 'Leaderboard is available for live tests only.');
     const expires = Date.parse(item.expiresAt);
     if (!Number.isFinite(expires) || Date.now() < expires) {
@@ -1246,7 +1284,7 @@ function createApp() {
     const visibleCourses = new Set(courses.filter(item => !item.archived).map(item => item.id));
     const owned = new Set(orders.filter(order => approvedCourseOrder(order) && visibleCourses.has(order.course)).map(order => order.course));
     const liveTests = (await db.collection('tests').where('live', '==', true).get()).docs.map(value)
-      .filter(test => !test.deleting && owned.has(test.course) && (!test.expiresAt || Date.parse(test.expiresAt) > Date.now()))
+      .filter(test => !test.deleting && test.isVisible !== false && owned.has(test.course) && (!test.expiresAt || Date.parse(test.expiresAt) > Date.now()))
       .sort((a, b) => String(a.startsAt).localeCompare(String(b.startsAt))).slice(0, 20)
       .map(test => ({
         id: `live-test-${test.id}`,
@@ -1262,7 +1300,8 @@ function createApp() {
     if (!['current-affairs', 'pyqs', 'syllabus'].includes(req.params.kind)) fail(404, 'Content not found.');
     const resources = (await db.collection('resources').where('kind', '==', req.params.kind).get()).docs.map(value);
     const linkedTests = req.params.kind === 'current-affairs' ?
-      (await queryCollection('tests')).filter(item => item.resourceId && !item.deleting) : [];
+      (await queryCollection('tests')).filter(item => item.resourceId && !item.deleting &&
+        (req.user.admin || item.isVisible !== false)) : [];
     const attempts = req.params.kind === 'current-affairs' ?
       (await db.collection('attempts').where('uid', '==', req.user.uid)
         .where('course', '==', CURRENT_AFFAIRS_COURSE_ID).get()).docs.map(value) : [];
@@ -1310,9 +1349,10 @@ function createApp() {
   api.get('/books/:id/download', () => fail(403, 'Save this book inside the app instead.'));
 
   api.use('/admin', admin);
-  api.get('/admin/courses', async (_req, res) => {
-    res.json((await queryCollection('courses')).filter(item => !item.publicLearning && !item.archived)
-      .sort(byNewest).map(publicCourse));
+  api.get('/admin/courses', async (req, res) => {
+    res.json((await queryCollection('courses')).filter(item => !item.publicLearning &&
+      (!item.archived || req.query.includeArchived === '1'))
+      .sort(byNewest).map(item => ({...publicCourse(item), archived: Boolean(item.archived)})));
   });
   registerWorkspaceRoutes(api, { db, bucket, value, course });
   api.get('/admin/analytics', async (_req, res) => {
@@ -1376,7 +1416,8 @@ function createApp() {
       y-=25;
     });
     page.drawText(`Generated ${new Date().toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST • Admin confidential`,{x:36,y:24,size:7,font:regular,color:rgb(.35,.4,.45)});
-    res.type('pdf').attachment(`${selected.title}-results.pdf`).send(Buffer.from(await pdf.save()));
+    await sendPdfDownload(req, res, Buffer.from(await pdf.save()), `${selected.title}-results.pdf`,
+      {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/admin/payments/:id/receipt.pdf', async (req, res) => {
     const order = value(await db.collection('orders').doc(req.params.id).get());
@@ -1385,12 +1426,32 @@ function createApp() {
     const [selectedCourse, student] = await Promise.all([
       course(order.course), db.collection('students').doc(order.uid).get(),
     ]);
-    res.type('pdf').attachment(`${selectedCourse.title}-receipt.pdf`).send(
-      await buildReceiptPdf({student:value(student)||{}, order, course:selectedCourse}));
+    await sendPdfDownload(req, res, await buildReceiptPdf({student:value(student)||{}, order, course:selectedCourse}),
+      `${selectedCourse.title}-receipt.pdf`, {pageCount, renderPage: renderUnmarkedPage, processDocument});
+  });
+  api.get('/admin/courses/:id/analytics', async (req, res) => {
+    const selected = await course(req.params.id);
+    if (selected.publicLearning) fail(404, 'Course not found.');
+    const orders = (await db.collection('orders').where('course', '==', selected.id).get()).docs.map(value);
+    const students = new Map(await Promise.all([...new Set(orders.map(order => order.uid))].map(async uid =>
+      [uid, value(await db.collection('students').doc(uid).get()) || {}])));
+    res.json(courseAnalytics(selected, orders.map(order => {
+      const student = students.get(order.uid);
+      return {...order, name: student.name, email: student.email, phone: student.phone};
+    }), req.query));
   });
   media.adminRoutes();
+  comingSoon.adminRoutes();
   registerVideoRoutes(api, { db, bucket, value, text, course, requirePurchase });
   registerPublishedRoutes(api, { db, bucket, value, text, byNewest, queryCollection, media, affairs });
+  registerVisibilityRoutes(api, {update: async (type, id, isVisible) => {
+    const ref = db.collection(type).doc(id);
+    await db.runTransaction(async tx => {
+      const item = value(await tx.get(ref));
+      if (!item || (type === 'courses' && item.publicLearning)) fail(404, 'Published item not found.');
+      tx.update(ref, {isVisible});
+    });
+  }});
   affairs.adminRoutes();
   api.post('/admin/videos', async (req, res) => {
     const input = String(req.body?.url || '');
@@ -1617,6 +1678,7 @@ function createApp() {
       marksPerQuestion: marks,
       negativeMark: negative,
       questionPaperDownload,
+      isVisible: visibilityInput(body.isVisible),
       sections: [...new Set(validQuestions.map(question => question.section))],
       folderId,
     };
@@ -1712,6 +1774,7 @@ function createApp() {
       expiresOn: expiryInput(req.body?.expiresOn, { future: true }),
       images: await media.validate(req.body?.images),
       downloadsEnabled,
+      isVisible: visibilityInput(req.body?.isVisible),
     });
     res.status(201).json({ id });
   });
@@ -1765,18 +1828,24 @@ function createApp() {
   api.post('/admin/import', raw, async (req, res) => {
     res.json({ questions: await processDocument(() => importQuestions(req.body, req.query.format)) });
   });
+  freeFoldersApi.adminRoutes();
   api.post('/admin/free-materials', raw, async (req, res) => {
     const title = text(req.query.title, 'Title', 120);
     if (!['true', 'false'].includes(req.query.downloadsEnabled)) fail(422, 'Choose whether downloads are allowed.');
+    const folderId = idInput(req.query.folderId === undefined || req.query.folderId === '' ? null : req.query.folderId);
     const pages = await processDocument(() => pageCount(req.body));
     const id = randomUUID();
     const pdfFile = `free-materials/${id}/${randomUUID()}.pdf`;
     await bucket.file(pdfFile).save(req.body, {resumable: false, contentType: 'application/pdf',
       metadata: {cacheControl: 'private, no-store'}});
     try {
-      await db.collection('freeMaterials').doc(id).create({
-        title, pages, pdfFile, downloadsEnabled: req.query.downloadsEnabled === 'true',
-        createdAt: new Date().toISOString(),
+      await freeWorkspace.mutate(workspace => {
+        validateItemFolder(workspace.folders, folderId, 'content');
+        const now = new Date().toISOString();
+        workspace.createMaterial(id, {
+          title, pages, pdfFile, folderId, downloadsEnabled: req.query.downloadsEnabled === 'true',
+          createdAt: now, updatedAt: now,
+        });
       });
     } catch (error) {
       await bucket.file(pdfFile).delete({ignoreNotFound: true});
@@ -1793,17 +1862,21 @@ function createApp() {
       fail(422, 'Choose whether downloads are allowed.');
     }
     const pages = binary ? await processDocument(() => pageCount(req.body)) : null;
-    const ref = db.collection('freeMaterials').doc(req.params.id);
+    idInput(req.params.id);
     const pdfFile = binary ? `free-materials/${req.params.id}/${randomUUID()}.pdf` : null;
     if (pdfFile) await bucket.file(pdfFile).save(req.body, {resumable: false, contentType: 'application/pdf',
       metadata: {cacheControl: 'private, no-store'}});
     let oldFile;
     try {
-      oldFile = await db.runTransaction(async tx => {
-        const snapshot = await tx.get(ref);
-        if (!snapshot.exists) fail(404, 'Free study material not found.');
-        tx.update(ref, {title, downloadsEnabled: allowed, ...(binary ? {pages, pdfFile} : {})});
-        return snapshot.data().pdfFile;
+      oldFile = await freeWorkspace.mutate(workspace => {
+        const current = workspace.items.find(item => item.id === req.params.id);
+        if (!current) fail(404, 'Free study material not found.');
+        const folderId = idInput(values.folderId === undefined ? current.folderId ?? null :
+          binary && values.folderId === '' ? null : values.folderId);
+        validateItemFolder(workspace.folders, folderId, 'content');
+        workspace.updateMaterial(current.id, {title, downloadsEnabled: allowed, folderId,
+          updatedAt: new Date().toISOString(), ...(binary ? {pages, pdfFile} : {})});
+        return current.pdfFile;
       });
     } catch (error) {
       if (pdfFile) await bucket.file(pdfFile).delete({ignoreNotFound: true});
@@ -1813,12 +1886,12 @@ function createApp() {
     res.sendStatus(204);
   });
   api.delete('/admin/free-materials/:id', async (req, res) => {
-    const ref = db.collection('freeMaterials').doc(req.params.id);
-    const pdfFile = await db.runTransaction(async tx => {
-      const snapshot = await tx.get(ref);
-      if (!snapshot.exists) fail(404, 'Free study material not found.');
-      tx.delete(ref);
-      return snapshot.data().pdfFile;
+    idInput(req.params.id);
+    const pdfFile = await freeWorkspace.mutate(workspace => {
+      const current = workspace.items.find(item => item.id === req.params.id);
+      if (!current) fail(404, 'Free study material not found.');
+      workspace.deleteMaterial(current.id);
+      return current.pdfFile;
     });
     await bucket.file(pdfFile).delete({ignoreNotFound: true});
     res.sendStatus(204);

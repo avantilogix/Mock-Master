@@ -15,6 +15,11 @@ import { currentAffairs } from './current-affairs.js';
 import { chapterInput, folderBody, folderSubtree, folderView, idInput, itemFolderBody, itemTypeInput, kindInput, validateFolder, validateItemFolder } from '../firebase-functions/workspace.js';
 import { isPublicResourceTest } from '../firebase-functions/course-entitlements.js';
 import { rankFirstAttempts } from '../firebase-functions/attempt-ranking.js';
+import { comingSoonCourses, publishingMedia } from '../firebase-functions/publishing-media.js';
+import { sendPdfDownload } from '../firebase-functions/protected-pdf.js';
+import { freeMaterialFolders } from '../firebase-functions/workspace-routes.js';
+import { registerVisibilityRoutes, visibilityInput } from '../firebase-functions/visibility.js';
+import {courseAnalytics, emailInput} from '../firebase-functions/course-analytics.js';
 
 function text(value, label, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(422, `${label} is required (maximum ${max} characters).`);
@@ -360,13 +365,14 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   }
   function courseForSale(id) {
     const row = course(id);
-    if ([CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID].includes(id) || row.archived) fail(404, 'Course not found.');
+    if ([CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID].includes(id) || row.archived || !row.is_visible) fail(404, 'Course not found.');
     return row;
   }
   const owns = (uid, id) => one("SELECT 1 FROM orders WHERE uid=? AND course=? AND payment_status='approved' AND payment IS NOT NULL AND TRIM(payment)!=''", uid, id);
   function requirePurchase(req, id, allowAdmin = true) {
     if ([CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID].includes(id)) fail(404, 'Course not found.');
     if (course(id).archived && !req.user.admin) fail(404, 'Course not found.');
+    if (!course(id).is_visible && !req.user.admin && !owns(req.user.uid, id)) fail(404, 'Course not found.');
     if (!(allowAdmin && req.user.admin) && !owns(req.user.uid, id)) fail(403, 'Purchase this course to unlock it.');
   }
   api.use(express.json({ limit: '1mb', inflate: false }));
@@ -390,8 +396,27 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     const rows = all('SELECT key, value FROM settings WHERE key IN (?, ?, ?)', 'youtube', 'instagram', 'telegram');
     res.json(Object.fromEntries(rows.map(row => [row.key, row.value])));
   });
+  const media = publishingMedia(api, { processDocument, storage: {
+    download: async id => {
+      const row = one('SELECT image FROM publishing_images WHERE id=?', id);
+      if (!row) fail(404, 'Image not found.');
+      return Buffer.from(row.image);
+    },
+    save: async (id, bytes) => {
+      run('INSERT INTO publishing_images VALUES (?, ?) ON CONFLICT (id) DO NOTHING', id, bytes);
+    },
+    exists: async id => Boolean(one('SELECT 1 FROM publishing_images WHERE id=?', id)),
+  } });
+  const comingSoon = comingSoonCourses(api, { media,
+    read: async () => one('SELECT value FROM settings WHERE key=?', 'coming-soon-course')?.value,
+    save: async image => {
+      run('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value',
+        'coming-soon-course', image);
+    },
+    remove: async () => { run('DELETE FROM settings WHERE key=?', 'coming-soon-course'); },
+  });
   api.get('/courses', (_req, res) => res.json(all(`SELECT id, title, description, price,
-    downloads_enabled AS downloadsEnabled FROM courses WHERE id NOT IN (?, ?) AND archived=0 ORDER BY rowid DESC`, CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID)));
+    downloads_enabled AS downloadsEnabled FROM courses WHERE id NOT IN (?, ?) AND archived=0 AND is_visible=1 ORDER BY rowid DESC`, CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID)));
   api.get('/ebooks', (_req, res) => res.json(all(
     'SELECT id, title, description, price, pages, demo_pages AS demoPages, created_at AS createdAt FROM ebooks WHERE archived=0 ORDER BY rowid DESC')));
   api.get('/ebooks/:id/demo', demoLimit, (req, res) => {
@@ -430,7 +455,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     res.type('svg').send(await QRCode.toString(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }));
   });
   api.get('/courses/:id/reviews', (req, res) => {
-    courseForSale(req.params.id);
+    const selected = course(req.params.id);
+    if (selected.archived || [CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID].includes(selected.id)) fail(404, 'Course not found.');
     res.json(all(`SELECT COALESCE(NULLIF(s.name, ''), 'Student') AS name, r.rating, r.text
       FROM reviews r JOIN students s USING (uid) WHERE r.course=? ORDER BY r.rowid DESC LIMIT 100`, req.params.id));
   });
@@ -475,22 +501,28 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   });
   api.get('/me', (req, res) => {
     const { uid, phone, admin } = req.user;
-    const { name, exam_preference: examPreference } = one('SELECT name, exam_preference FROM students WHERE uid=?', uid);
-    res.json({ uid, name, phone, admin, examPreference,
+    const { name, email, exam_preference: examPreference } = one('SELECT name, email, exam_preference FROM students WHERE uid=?', uid);
+    res.json({ uid, name, email, phone, admin, examPreference,
       examPreferences: examPreference ? examPreference.split(',').map(item => item.trim()).filter(Boolean) : [],
       purchases: all(`SELECT o.course FROM orders o JOIN courses c ON c.id=o.course
         WHERE o.uid=? AND o.payment_status='approved' AND o.payment IS NOT NULL AND TRIM(o.payment)!='' AND c.archived=0`, uid).map(p => p.course) });
   });
   api.put('/me', (req, res) => {
-    const current = one('SELECT name, exam_preference FROM students WHERE uid=?', req.user.uid);
+    const current = one('SELECT name, email, exam_preference FROM students WHERE uid=?', req.user.uid);
     const name = req.body?.name === undefined ? current.name : text(req.body.name, 'Name', 100);
     const selectedExams = req.body?.examPreferences === undefined ?
       (current.exam_preference ? current.exam_preference.split(',').map(item => item.trim()).filter(Boolean) : []) :
       examPreferences(req.body.examPreferences);
     const examPreference = selectedExams.join(',');
-    run('UPDATE students SET name=?, exam_preference=? WHERE uid=?', name, examPreference, req.user.uid);
-    res.json({name, examPreference, examPreferences: selectedExams});
+    const email = req.body?.email === undefined ? current.email : emailInput(req.body.email);
+    run('UPDATE students SET name=?, email=?, exam_preference=? WHERE uid=?', name, email, examPreference, req.user.uid);
+    res.json({name, email, examPreference, examPreferences: selectedExams});
   });
+  api.get('/my-courses', (req, res) => res.json(all(`SELECT c.id, c.title, c.description, c.price,
+    c.downloads_enabled AS downloadsEnabled, c.is_visible AS isVisible FROM courses c
+    WHERE c.archived=0 AND EXISTS (SELECT 1 FROM orders o WHERE o.course=c.id AND o.uid=?
+      AND o.payment_status='approved' AND o.payment IS NOT NULL AND TRIM(o.payment)!='') ORDER BY c.rowid DESC`,
+  req.user.uid).map(item => ({...item, isVisible: Boolean(item.isVisible)}))));
   api.post('/me/disable', (req, res) => {
     run('UPDATE students SET disabled=1 WHERE uid=?', req.user.uid);
     res.sendStatus(204);
@@ -554,7 +586,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
         (SELECT CASE WHEN a.max_marks>0 THEN a.max_marks ELSE a.total END FROM attempts a
           WHERE a.test=t.id AND a.uid=? ORDER BY a.created_at, a.rowid LIMIT 1) AS firstMaxMarks,
         EXISTS(SELECT 1 FROM attempts a WHERE a.test=t.id AND a.uid=?) AS completedAttempt
-        FROM tests t WHERE t.course=? ORDER BY t.rowid`, req.user.uid, req.user.uid, req.user.uid, id)
+        FROM tests t WHERE t.course=? AND (t.is_visible=1 OR ?=1) ORDER BY t.rowid`,
+        req.user.uid, req.user.uid, req.user.uid, id, Number(req.user.admin))
         .map(({firstScore, firstMaxMarks, ...item}) => ({...item,
           firstAttempt: firstScore === null ? null : {score: firstScore, maxMarks: firstMaxMarks}})),
       books: all('SELECT id, title, pages, subject, chapter, folder_id AS folderId FROM books WHERE course=? ORDER BY subject, chapter, rowid', id),
@@ -681,11 +714,29 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   }
   const freeMaterialView = item => ({
     id: item.id, title: item.title, pages: item.pages, downloadsEnabled: Boolean(item.downloads_enabled),
-    createdAt: item.created_at,
+    folderId: item.folder_id ?? null, createdAt: item.created_at, updatedAt: item.updated_at,
   });
+  const freeFolders = () => all(`SELECT id, name, parent_id AS parentId, kind,
+    created_at AS createdAt, updated_at AS updatedAt FROM course_folders WHERE scope='free-materials' ORDER BY rowid`);
+  const freeItems = () => all(`SELECT id, title, pages, downloads_enabled, folder_id, created_at, updated_at
+    FROM free_materials ORDER BY created_at DESC`).map(freeMaterialView);
+  const freeFoldersApi = freeMaterialFolders(api, {
+    read: () => ({folders: freeFolders(), items: freeItems()}),
+    mutate: operation => transaction(() => operation({
+      folders: freeFolders(), items: freeItems(),
+      createFolder: folder => run(`INSERT INTO course_folders
+        (id, course, scope, kind, name, parent_id, created_at, updated_at) VALUES (?, NULL, 'free-materials', ?, ?, ?, ?, ?)`,
+      folder.id, folder.kind, folder.name, folder.parentId, folder.createdAt, folder.updatedAt),
+      updateFolder: folder => run('UPDATE course_folders SET name=?, parent_id=?, updated_at=? WHERE id=?',
+        folder.name, folder.parentId, folder.updatedAt, folder.id),
+      deleteFolder: id => run("DELETE FROM course_folders WHERE id=? AND scope='free-materials'", id),
+      deleteMaterial: id => run('DELETE FROM free_materials WHERE id=?', id),
+    })),
+    cleanup: async () => '',
+  });
+  freeFoldersApi.publicRoutes();
   api.get('/free-materials', (_req, res) => {
-    res.json(all('SELECT id, title, pages, downloads_enabled, created_at FROM free_materials ORDER BY created_at DESC')
-      .map(freeMaterialView));
+    res.json(freeItems());
   });
   api.get('/free-materials/:id', (req, res) => res.json(freeMaterialView(freeMaterial(req.params.id))));
   api.get('/free-materials/:id/pages/:page', async (req, res) => {
@@ -738,18 +789,24 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       negativeMark,
       sections: [...new Set(parsedQuestions.map(question => question.section || 'General'))],
       questionPaperDownload,
+      isVisible: visibilityInput(body.isVisible),
     };
   }
   function insertTest(id, courseId, values, folderId = null, resourceId = null) {
     run(`INSERT INTO tests (id, course, title, questions, created_at, live, starts_at, duration_minutes,
       expires_at, attempts_limit, marks_per_question, negative_mark, sections, question_paper_download,
-      folder_id, resource_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      folder_id, resource_id, is_visible) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, courseId, values.title, JSON.stringify(values.questions), new Date().toISOString(),
     values.live ? 1 : 0, values.startsAt, values.durationMinutes, values.expiresAt, values.attemptsLimit,
     values.marksPerQuestion, values.negativeMark, JSON.stringify(values.sections),
-    values.questionPaperDownload ? 1 : 0, folderId, resourceId);
+    values.questionPaperDownload ? 1 : 0, folderId, resourceId, Number(values.isVisible));
   }
-  function requireTestAccess(req, row) {
+  function requireTestAccess(req, row, existing = '') {
+    if (!row.is_visible && !req.user.admin) {
+      const active = existing && one('SELECT 1 FROM exam_sessions WHERE uid=? AND test=? AND active=1', req.user.uid, row.id);
+      const completed = existing === 'history' && one('SELECT 1 FROM attempts WHERE uid=? AND test=?', req.user.uid, row.id);
+      if (!active && !completed) fail(404, 'Test not found.');
+    }
     if (row.course === FREE_TEST_COURSE_ID) {
       if (!row.published && !req.user.admin) fail(404, 'Test not found.');
       return;
@@ -770,7 +827,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       (SELECT a.score FROM attempts a WHERE a.test=t.id AND a.uid=? ORDER BY a.created_at, a.rowid LIMIT 1) AS firstScore,
       (SELECT CASE WHEN a.max_marks>0 THEN a.max_marks ELSE a.total END FROM attempts a
         WHERE a.test=t.id AND a.uid=? ORDER BY a.created_at, a.rowid LIMIT 1) AS firstMaxMarks
-      FROM tests t WHERE t.course=? AND t.published=1 ORDER BY t.created_at DESC`,
+      FROM tests t WHERE t.course=? AND t.published=1 AND t.is_visible=1 ORDER BY t.created_at DESC`,
       req.user.uid, req.user.uid, req.user.uid, FREE_TEST_COURSE_ID)
       .map(({questions, firstScore, firstMaxMarks, ...item}) => ({...item, live: Boolean(item.live),
         questionCount: JSON.parse(questions).length,
@@ -778,7 +835,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   });
   api.get('/tests/:id', (req, res) => {
     const row = test(req.params.id);
-    requireTestAccess(req, row);
+    requireTestAccess(req, row, 'active');
     const attempts = one('SELECT COUNT(*) AS count FROM attempts WHERE uid=? AND test=?', req.user.uid, row.id)?.count || 0;
     const now = Date.now();
     const starts = Date.parse(row.starts_at);
@@ -803,7 +860,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   });
   api.post('/tests/:id/start', (req, res) => {
     const row = test(req.params.id);
-    requireTestAccess(req, row);
+    requireTestAccess(req, row, 'active');
     const attempts = one('SELECT COUNT(*) AS count FROM attempts WHERE uid=? AND test=?', req.user.uid, row.id)?.count || 0;
     const nowMs = Date.now();
     const starts = Date.parse(row.starts_at);
@@ -826,7 +883,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     res.status(201).json({ id, startedAt: now });
   });
   api.put('/tests/:id/progress', (req, res) => {
-    requireTestAccess(req, test(req.params.id));
+    requireTestAccess(req, test(req.params.id), 'active');
     const session = one('SELECT id FROM exam_sessions WHERE uid=? AND test=? AND active=1', req.user.uid, req.params.id);
     if (!session) fail(409, 'Start the test before saving progress.');
     run('UPDATE exam_sessions SET answers=?, marked=? WHERE id=?', JSON.stringify(req.body?.answers || []),
@@ -835,7 +892,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   });
   api.post('/tests/:id/submit', (req, res) => {
     const row = test(req.params.id);
-    requireTestAccess(req, row);
+    requireTestAccess(req, row, 'active');
     const questions = JSON.parse(row.questions);
     const { answers } = req.body ?? {};
     if (!Array.isArray(answers) || answers.length !== questions.length ||
@@ -880,7 +937,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       LEFT JOIN resources r ON r.id=t.resource_id
       WHERE a.id=? AND a.uid=?`, req.params.id, req.user.uid);
     if (!attempt) fail(404, 'Test result not found.');
-    requireTestAccess(req, test(attempt.test));
+    requireTestAccess(req, test(attempt.test), 'history');
     const answers = JSON.parse(attempt.answers || '[]');
     const questions = JSON.parse(attempt.questions || '[]');
     attempt.correct = questions.filter((question, index) => answers[index] === question.answer).length;
@@ -895,7 +952,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       .find(row => row.uid === req.user.uid)?.rank;
     const pdf = await buildResultPdf({student, attempt: {...attempt, createdAt: attempt.created_at},
       test: {title: attempt.testTitle}, course: {title: attempt.courseTitle}, rank});
-    res.type('pdf').attachment(`${attempt.testTitle}-result.pdf`).send(pdf);
+    await sendPdfDownload(req, res, pdf, `${attempt.testTitle}-result.pdf`,
+      {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/courses/:id/receipt.pdf', async (req, res) => {
     const order = one(`SELECT * FROM orders WHERE uid=? AND course=? AND payment_status='approved' AND payment IS NOT NULL AND TRIM(payment)!=''`, req.user.uid, req.params.id);
@@ -903,7 +961,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     const selectedCourse = course(req.params.id);
     const student = one('SELECT name, phone FROM students WHERE uid=?', req.user.uid);
     const pdf = await buildReceiptPdf({student, order, course: selectedCourse});
-    res.type('pdf').attachment(`${selectedCourse.title}-receipt.pdf`).send(pdf);
+    await sendPdfDownload(req, res, pdf, `${selectedCourse.title}-receipt.pdf`,
+      {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/receipts', (req, res) => {
     res.json(all(`SELECT o.id, o.course, c.title AS title, o.amount, o.transaction_ref AS reference,
@@ -914,17 +973,18 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   });
   api.get('/tests/:id/question-paper.pdf', async (req, res) => {
     const row = test(req.params.id);
-    requireTestAccess(req, row);
+    requireTestAccess(req, row, 'history');
     if (!row.question_paper_download) fail(403, 'Question paper download is disabled by the admin.');
     if (!one('SELECT 1 FROM attempts WHERE uid=? AND test=?', req.user.uid, row.id)) {
       fail(403, 'Complete your first test attempt before downloading the question paper.');
     }
     const pdf = await questionPaperPdf({...row, questions: JSON.parse(row.questions)}, req.user.phone);
-    res.type('pdf').attachment(`${row.title.replace(/[^a-z0-9 ._-]+/gi, '_')}-question-paper.pdf`).send(pdf);
+    await sendPdfDownload(req, res, pdf, `${row.title.replace(/[^a-z0-9 ._-]+/gi, '_')}-question-paper.pdf`,
+      {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/tests/:id/leaderboard', (req, res) => {
     const row = test(req.params.id);
-    requireTestAccess(req, row);
+    requireTestAccess(req, row, 'history');
     if (!row.live) fail(404, 'Leaderboard is available for live tests only.');
     const expires = Date.parse(row.expires_at);
     if (!Number.isFinite(expires) || Date.now() < expires) {
@@ -993,7 +1053,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     const testNotices = all(`SELECT t.id, t.title, t.starts_at AS startsAt, t.expires_at AS expiresAt, t.course
       FROM tests t JOIN orders o ON o.course=t.course JOIN courses c ON c.id=t.course
       WHERE t.live=1 AND o.uid=? AND o.payment_status='approved' AND o.payment IS NOT NULL AND TRIM(o.payment)!=''
-        AND c.archived=0
+        AND c.archived=0 AND t.is_visible=1
         AND (t.expires_at='' OR datetime(t.expires_at)>datetime('now','localtime'))
       ORDER BY t.starts_at LIMIT 20`, req.user.uid).map(test => ({
       id: `live-test-${test.id}`,
@@ -1013,7 +1073,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       const resource = affairs.publicResource(row);
       if (row.kind !== 'current-affairs') return resource;
       const linkedTest = one(`SELECT id, title, live, starts_at AS startsAt, expires_at AS expiresAt
-        FROM tests WHERE resource_id=?`, row.id);
+        FROM tests WHERE resource_id=? AND (is_visible=1 OR ?=1)`, row.id, Number(req.user.admin));
       if (!linkedTest) return resource;
       const firstAttempt = one(`SELECT score, CASE WHEN max_marks>0 THEN max_marks ELSE total END AS maxMarks
         FROM attempts WHERE test=? AND uid=? ORDER BY created_at, rowid LIMIT 1`, linkedTest.id, req.user.uid);
@@ -1093,9 +1153,20 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   });
 
   api.use('/admin', admin);
-  api.get('/admin/courses', (_req, res) => res.json(all(`SELECT id, title, description, price,
-    downloads_enabled AS downloadsEnabled FROM courses WHERE id NOT IN (?, ?) AND archived=0 ORDER BY rowid DESC`,
-  CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID)));
+  media.adminRoutes();
+  comingSoon.adminRoutes();
+  api.get('/admin/courses', (req, res) => res.json(all(`SELECT id, title, description, price,
+    archived, is_visible AS isVisible, downloads_enabled AS downloadsEnabled FROM courses
+    WHERE id NOT IN (?, ?) AND (archived=0 OR ?=1) ORDER BY rowid DESC`,
+  CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID, Number(req.query.includeArchived === '1'))
+    .map(item => ({...item, isVisible: Boolean(item.isVisible)}))));
+  registerVisibilityRoutes(api, {update: (type, id, isVisible) => {
+    const row = one(`SELECT id FROM ${type} WHERE id=?`, id);
+    if (!row || (type === 'courses' && [CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID].includes(id))) {
+      fail(404, 'Published item not found.');
+    }
+    run(`UPDATE ${type} SET is_visible=? WHERE id=?`, Number(isVisible), id);
+  }});
   const workspaceFolders = id => all('SELECT id, name, parent_id AS parentId, kind FROM course_folders WHERE course=? ORDER BY rowid', id);
   api.get('/admin/courses/:id/workspace', (req, res) => {
     const id = course(idInput(req.params.id)).id;
@@ -1185,6 +1256,15 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
         GROUP BY t.id ORDER BY t.starts_at DESC LIMIT 100`),
     });
   });
+  api.get('/admin/courses/:id/analytics', (req, res) => {
+    const selected = course(req.params.id);
+    if ([CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID].includes(selected.id)) fail(404, 'Course not found.');
+    const orders = all(`SELECT o.id, o.uid, o.course, o.amount, o.payment, o.payment_status AS paymentStatus,
+      o.transaction_ref AS transactionRef, o.submitted_at AS submittedAt, o.reviewed_at AS reviewedAt,
+      s.name, s.email, s.phone
+      FROM orders o LEFT JOIN students s ON s.uid=o.uid WHERE o.course=?`, selected.id);
+    res.json(courseAnalytics(selected, orders, req.query));
+  });
   api.get('/admin/tests/:id/results', (req, res) => {
     const row = test(req.params.id);
     res.json({
@@ -1226,7 +1306,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       y -= 25;
     }
     page.drawText(`Generated ${new Date().toLocaleString('en-IN', {timeZone:'Asia/Kolkata'})} IST • Admin confidential`, {x: 36, y: 24, size: 7, font: regular, color: rgb(.35,.4,.45)});
-    res.type('pdf').attachment(`${row.title}-results.pdf`).send(Buffer.from(await pdf.save()));
+    await sendPdfDownload(req, res, Buffer.from(await pdf.save()), `${row.title}-results.pdf`,
+      {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/admin/payments/:id/receipt.pdf', async (req, res) => {
     const order = one(`SELECT o.*, c.title AS courseTitle FROM orders o JOIN courses c ON c.id=o.course WHERE o.id=?`, req.params.id);
@@ -1234,7 +1315,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     if (!order.payment || order.payment_status !== 'approved') fail(403, 'Receipt is available only for approved payments.');
     const student = one('SELECT name, phone FROM students WHERE uid=?', order.uid);
     const pdf = await buildReceiptPdf({student, order, course: {title: order.courseTitle}});
-    res.type('pdf').attachment(`${order.courseTitle}-receipt.pdf`).send(pdf);
+    await sendPdfDownload(req, res, pdf, `${order.courseTitle}-receipt.pdf`,
+      {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.post('/admin/videos', (req, res) => {
     const raw = req.body?.url || '';
@@ -1370,9 +1452,10 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     const downloadsEnabled = req.body?.downloadsEnabled ?? false;
     if (typeof downloadsEnabled !== 'boolean') fail(422, 'Choose whether course downloads are allowed.');
     const id = randomUUID();
-    run('INSERT INTO courses (id, title, description, price, created_at, downloads_enabled) VALUES (?, ?, ?, ?, ?, ?)',
+    const isVisible = visibilityInput(req.body?.isVisible);
+    run('INSERT INTO courses (id, title, description, price, created_at, downloads_enabled, is_visible) VALUES (?, ?, ?, ?, ?, ?, ?)',
       id, text(title, 'Title', 120), text(description, 'Description', 2000), price, new Date().toISOString(),
-      Number(downloadsEnabled));
+      Number(downloadsEnabled), Number(isVisible));
     res.status(201).json({ id });
   });
   api.post('/admin/courses/:id/tests', (req, res) => {
@@ -1411,13 +1494,20 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   api.post('/admin/import', raw, async (req, res) => {
     res.json({ questions: await processDocument(() => importQuestions(req.body, req.query.format)) });
   });
+  freeFoldersApi.adminRoutes();
   api.post('/admin/free-materials', raw, async (req, res) => {
     const title = text(req.query.title, 'Title', 120);
     if (!['true', 'false'].includes(req.query.downloadsEnabled)) fail(422, 'Choose whether downloads are allowed.');
+    const folderId = idInput(req.query.folderId === undefined || req.query.folderId === '' ? null : req.query.folderId);
     const pages = await processDocument(() => pageCount(req.body));
     const id = randomUUID();
-    run('INSERT INTO free_materials (id, title, pages, pdf, downloads_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      id, title, pages, req.body, Number(req.query.downloadsEnabled === 'true'), new Date().toISOString());
+    const now = new Date().toISOString();
+    transaction(() => {
+      validateItemFolder(freeFolders(), folderId, 'content');
+      run(`INSERT INTO free_materials (id, title, pages, pdf, downloads_enabled, folder_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, title, pages, req.body, Number(req.query.downloadsEnabled === 'true'), folderId, now, now);
+    });
     res.status(201).json({id});
   });
   api.put('/admin/free-materials/:id', raw, async (req, res) => {
@@ -1430,13 +1520,20 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       fail(422, 'Choose whether downloads are allowed.');
     }
     const pages = binary ? await processDocument(() => pageCount(req.body)) : existing.pages;
-    freeMaterial(req.params.id);
-    if (binary) {
-      run('UPDATE free_materials SET title=?, pages=?, pdf=?, downloads_enabled=? WHERE id=?',
-        title, pages, req.body, Number(allowed), req.params.id);
-    } else {
-      run('UPDATE free_materials SET title=?, downloads_enabled=? WHERE id=?', title, Number(allowed), req.params.id);
-    }
+    transaction(() => {
+      const current = freeMaterial(req.params.id);
+      const folderId = idInput(values.folderId === undefined ? current.folder_id ?? null :
+        binary && values.folderId === '' ? null : values.folderId);
+      validateItemFolder(freeFolders(), folderId, 'content');
+      const now = new Date().toISOString();
+      if (binary) {
+        run('UPDATE free_materials SET title=?, pages=?, pdf=?, downloads_enabled=?, folder_id=?, updated_at=? WHERE id=?',
+          title, pages, req.body, Number(allowed), folderId, now, req.params.id);
+      } else {
+        run('UPDATE free_materials SET title=?, downloads_enabled=?, folder_id=?, updated_at=? WHERE id=?',
+          title, Number(allowed), folderId, now, req.params.id);
+      }
+    });
     res.sendStatus(204);
   });
   api.delete('/admin/free-materials/:id', (req, res) => {
@@ -1635,19 +1732,19 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       t.duration_minutes AS durationMinutes, t.marks_per_question AS marksPerQuestion, t.negative_mark AS negativeMark,
       (SELECT COUNT(*) FROM attempts a WHERE a.test=t.id) AS attempts, t.live,
       t.starts_at AS startsAt, t.expires_at AS expiresAt, t.attempts_limit AS attemptsLimit,
-      t.question_paper_download AS questionPaperDownload, t.published
+      t.question_paper_download AS questionPaperDownload, t.published, t.is_visible AS isVisible
       FROM tests t JOIN courses c ON c.id=t.course LEFT JOIN resources r ON r.id=t.resource_id
       ORDER BY t.created_at DESC, t.rowid DESC`)
-      .map(test => ({ ...test, questions: JSON.parse(test.questions) }));
+      .map(test => ({ ...test, isVisible: Boolean(test.isVisible), questions: JSON.parse(test.questions) }));
     res.json({
       courses: all(`SELECT c.id, c.title, c.description, c.price, c.downloads_enabled AS downloadsEnabled,
-        c.created_at AS createdAt,
+        c.created_at AS createdAt, c.is_visible AS isVisible,
         (SELECT COUNT(*) FROM orders o WHERE o.course=c.id) AS enrollments,
         (SELECT COUNT(*) FROM tests t WHERE t.course=c.id) AS tests,
         (SELECT COUNT(*) FROM books b WHERE b.course=c.id) + (SELECT COUNT(*) FROM chapter_videos v WHERE v.course=c.id) AS materials,
         (SELECT COUNT(*) FROM videos v WHERE v.course=c.id) AS linkedVideos
         FROM courses c WHERE c.id NOT IN (?, ?) AND c.archived=0 ORDER BY c.created_at DESC, c.rowid DESC`, CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID).map(item => ({
-          ...item, downloadsEnabled: Boolean(item.downloadsEnabled),
+          ...item, isVisible: Boolean(item.isVisible), downloadsEnabled: Boolean(item.downloadsEnabled),
         })),
       tests: tests.filter(item => item.course !== FREE_TEST_COURSE_ID),
       freeTests: tests.filter(item => item.course === FREE_TEST_COURSE_ID),
@@ -1675,12 +1772,14 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       if (body.downloadsEnabled !== undefined && typeof body.downloadsEnabled !== 'boolean') {
         fail(422, 'Choose whether course downloads are allowed.');
       }
-      run('UPDATE courses SET title=?, description=?, price=?, downloads_enabled=? WHERE id=?', text(body.title, 'Title', 120),
-        text(body.description, 'Description', 2000), priceInput(body.price), body.downloadsEnabled === true ? 1 : 0, id);
+      const isVisible = visibilityInput(body.isVisible, Boolean(course(id).is_visible));
+      run('UPDATE courses SET title=?, description=?, price=?, downloads_enabled=?, is_visible=? WHERE id=?', text(body.title, 'Title', 120),
+        text(body.description, 'Description', 2000), priceInput(body.price), body.downloadsEnabled === true ? 1 : 0, Number(isVisible), id);
     },
     tests(id, body) {
       found('tests', id, 'Test');
       const row = found('tests', id, 'Test');
+      const isVisible = visibilityInput(body.isVisible, Boolean(row.is_visible));
       if (body.live !== undefined && typeof body.live !== 'boolean') fail(422, 'Choose a valid test type.');
       if (typeof body.questionPaperDownload !== 'boolean') fail(422, 'Choose a valid question paper download option.');
       const selectedCourse = course(body.course || row.course);
@@ -1716,12 +1815,12 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
         }
       }
       run(`UPDATE tests SET folder_id=CASE WHEN course != ? THEN NULL ELSE folder_id END, course=?, title=?, questions=?, live=?, duration_minutes=?, marks_per_question=?,
-        negative_mark=?, question_paper_download=?, starts_at=?, expires_at=?, attempts_limit=? WHERE id=?`,
+        negative_mark=?, question_paper_download=?, starts_at=?, expires_at=?, attempts_limit=?, is_visible=? WHERE id=?`,
       selectedCourse.id, selectedCourse.id, text(body.title, 'Title', 120), JSON.stringify(validateQuestions(body.questions)),
       live ? 1 : 0,
       body.durationMinutes ?? row.duration_minutes, body.marksPerQuestion ?? row.marks_per_question,
       body.negativeMark ?? row.negative_mark, body.questionPaperDownload ? 1 : 0,
-      startsAt, expiresAt, attemptsLimit, id);
+      startsAt, expiresAt, attemptsLimit, Number(isVisible), id);
     },
     books(id, body) {
       found('books', id, 'Study book');

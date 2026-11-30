@@ -1,4 +1,5 @@
 import {api} from './services.js';
+import {downloadMessage, saveResultDownload} from './saved-content.js?v=merge-resolved-v1';
 import {pdfReader} from './ebooks.js?v=pdf-reader-minimal-v2';
 import {saveControl} from './saved-content.js?v=merge-resolved-v1';
 import {importQuestionReview, manualQuestions} from './manual-questions.js?v=bilingual-import-v1';
@@ -84,12 +85,7 @@ function resultDownloadButton(ctx, attempt) {
   control.title = 'Download Result PDF';
   const feedback = status();
   control.addEventListener('click', () => run(control, feedback, async () => {
-    const blob = await api(`/attempts/${attempt.id}/result.pdf`, {ctx, auth: true, blob: true});
-    const url = URL.createObjectURL(blob);
-    const anchor = el('a', {href: url, download: `${attempt.title}-result.pdf`});
-    document.body.append(anchor); anchor.click(); anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    say(feedback, 'Result PDF downloaded.');
+    say(feedback, downloadMessage(await saveResultDownload(ctx, attempt.id, attempt.title)));
   }, 'Preparing result…'));
   return el('div', {class: 'attempt-download'}, control, feedback);
 }

@@ -114,7 +114,7 @@ export function showDownloads(main, ctx, action) {
         el('div', {class: 'download-row-copy'}, el('strong', {}, item.title),
           el('p', {class: 'muted'},
             item.incomplete ? 'Incomplete save. Remove and try again.' :
-              item.type.includes('video') ? 'Video' : `${item.parts} pages`)),
+              item.type.includes('video') ? 'Video' : item.downloadPath ? 'PDF' : `${item.parts} pages`)),
         el('div', {class: 'download-row-actions'}, open, remove), feedback);
     }) : [el('p', {class: 'empty-library'}, items.length && query ?
       `No saved ${activeType === 'pdf' ? 'PDFs' : 'videos'} match your search.` :
@@ -140,12 +140,12 @@ export function showSaved(main, ctx, type, id) {
       ctx.signal.addEventListener('abort', () => URL.revokeObjectURL(url), {once: true});
       content.append(el('video', {class: 'chapter-video', src: url, controls: '', controlslist: 'nodownload',
         preload: 'metadata', playsinline: '', 'aria-label': item.title}));
-    } else if (type === 'test-pdf' || type === 'test-result-pdf') {
-      const blob = await savedPart(item, 1);
+    } else if (type === 'test-pdf' || type === 'test-result-pdf' || type === 'document-pdf') {
+      await savedPart(item, 1);
+      const {pages} = await api(`${item.validatePath}?preview=info`, {ctx, auth: true});
       if (!ctx.current()) return;
-      const url = URL.createObjectURL(blob);
-      ctx.signal.addEventListener('abort', () => URL.revokeObjectURL(url), {once: true});
-      content.append(el('iframe', {class: 'saved-pdf', src: url, title: item.title}));
+      pdfReader(content, ctx, {title: item.title, pages,
+        getPage: page => api(`${item.validatePath}?preview=page&page=${page}`, {ctx, auth: true, image: true})});
     } else {
       pdfReader(content, ctx, {...item, pages: item.parts, getPage: page => savedPart(item, page)});
     }

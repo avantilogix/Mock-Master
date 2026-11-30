@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test';
+import {createRequire} from 'node:module';
+import {signIn} from './helpers.js';
 
-const signedInPages = new WeakSet();
+const sharp = createRequire(import.meta.url)('sharp');
 
-function samplePdf() {
-  const content = 'BT /F1 18 Tf 72 720 Td (Sample resource) Tj ET';
+function samplePdf(label = 'Sample resource') {
+  const content = `BT /F1 18 Tf 72 720 Td (${label}) Tj ET`;
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
@@ -44,22 +46,6 @@ function questionPdf() {
   document += offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
   document += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
   return Buffer.from(document);
-}
-
-async function signIn(page, phone = '98765 43210') {
-  if (signedInPages.has(page)) {
-    await page.evaluate(() => localStorage.removeItem('mission-selection-dummy-phone'));
-    await page.reload({waitUntil: 'domcontentloaded'});
-  } else {
-    await page.goto('/#signin', {waitUntil: 'domcontentloaded'});
-  }
-  await page.getByLabel('Mobile Number').fill(phone);
-  await page.getByRole('checkbox', { name: 'CCE' }).check();
-  await page.getByRole('button', { name: 'Send OTP' }).click();
-  await page.getByLabel('6-Digit OTP').fill('123456');
-  await page.getByRole('button', { name: 'Verify and Sign In' }).click();
-  await expect(page).not.toHaveURL(/#signin/);
-  signedInPages.add(page);
 }
 
 async function swipeLeft(page, target, expectedDot) {
@@ -283,10 +269,8 @@ test('Your Orders opens approved course receipts and returns to Profile', async 
   await expect(order).toContainText('Sample course');
   await expect(order).toContainText('125.00');
   await expect(order).toContainText('UPI123');
-  const downloaded = page.waitForEvent('download');
   await order.getByRole('button', {name: 'Download Receipt'}).click();
-  expect((await downloaded).suggestedFilename()).toBe('Sample course-receipt.pdf');
-  await expect(order.getByRole('status')).toHaveText('Receipt downloaded.');
+  await expect(order.getByRole('status')).toHaveText(/Saved in Downloads → Saved on this device/);
   await page.locator('.header-page-back').click();
   await expect(page).toHaveURL(/#profile$/);
   receipts = [];
@@ -416,10 +400,10 @@ test('learner course tiles hide expired courses and show owned expiry dates', as
 test('free material cards stay compact and reader back opens its parent', async ({page}) => {
   await page.setViewportSize({width: 320, height: 844});
   const longTitle = 'Very long study material title '.repeat(8).trim();
-  await page.route('**/api/free-materials', route => route.fulfill({json: [
+  await page.route('**/api/free-materials/workspace', route => route.fulfill({json: {folders: [], items: [
     {id: 'one', title: 'One material', pages: 1, downloadsEnabled: false},
     {id: 'long', title: longTitle, pages: 3, downloadsEnabled: true},
-  ]}));
+  ]}}));
   await page.route('**/api/free-materials/one', route => route.fulfill({json:
     {id: 'one', title: 'One material', pages: 1, downloadsEnabled: false}}));
   await signIn(page);
@@ -427,8 +411,8 @@ test('free material cards stay compact and reader back opens its parent', async 
   const card = page.locator('#main .card').filter({hasText: 'One material'});
   const long = page.locator('#main .card').filter({hasText: longTitle});
   await expect(card).toBeVisible();
-  expect((await card.boundingBox()).height).toBe(176);
-  expect((await long.boundingBox()).height).toBe(176);
+  expect((await card.boundingBox()).height).toBeCloseTo(176, 2);
+  expect((await long.boundingBox()).height).toBeCloseTo(176, 2);
   await expect(card.getByRole('button', {name: 'Read more about One material'})).toBeHidden();
   const readMore = long.getByRole('button', {name: `Read more about ${longTitle}`});
   await expect(readMore).toBeVisible();
@@ -828,9 +812,8 @@ test('free study material can be published, viewed, updated and deleted', async 
   const material = page.locator('article').filter({hasText: `${title} edited`});
   await expect(material.getByRole('button', {name: 'Download'})).toBeVisible();
   expect((await material.boundingBox()).height).toBeLessThan(350);
-  const downloadPromise = page.waitForEvent('download');
   await material.getByRole('button', {name: 'Download'}).click();
-  expect((await downloadPromise).suggestedFilename()).toMatch(/\.pdf$/);
+  await expect(material.getByRole('status')).toHaveText(/Saved in Downloads → Saved on this device/);
   await material.getByRole('link', {name: 'View PDF'}).click();
   await expect(page.locator('.site-header').getByRole('heading', {name: `${title} edited`})).toBeVisible();
   await expect(page.getByRole('region', {name: `${title} edited PDF pages`})).toBeVisible();
@@ -862,6 +845,194 @@ test('free study material can be published, viewed, updated and deleted', async 
   await finalCard.getByRole('button', {name: 'Yes, Delete'}).click();
   await expect(finalCard).toHaveCount(0);
   expect((await request.get(`/api/free-materials/${item.id}`, {headers: student})).status()).toBe(404);
+});
+
+test('free material folders support the complete admin and student hierarchy workflow', async ({page, request, browser}) => {
+  test.setTimeout(120_000);
+  page.setDefaultTimeout(10_000);
+  const suffix = Date.now();
+  const science = `Science ${suffix}`;
+  const chapter = `Chapter 1 ${suffix}`;
+  const biology = `Biology ${suffix}`;
+  const renamed = `Life Science ${suffix}`;
+  const emptyFolder = `Empty ${suffix}`;
+  const animal = `Animal ${suffix}`;
+  const plants = `Plants ${suffix}`;
+  const rootTitle = `Root PDF ${suffix}`;
+  const admin = {Authorization: 'Bearer dummy:+919999999999'};
+  const student = {Authorization: 'Bearer dummy:+919876543210'};
+  const errors = [];
+  const failures = [];
+  const nativeDownloads = [];
+  const monitor = target => {
+    target.on('download', item => nativeDownloads.push(item.suggestedFilename()));
+    target.on('pageerror', error => errors.push(error.message));
+    target.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    target.on('response', response => {
+      if (response.url().includes('/api/') && response.status() >= 400) failures.push(`${response.status()} ${response.url()}`);
+    });
+    target.on('requestfailed', req => {
+      if (!req.failure()?.errorText.includes('ERR_ABORTED')) failures.push(`${req.url()} ${req.failure()?.errorText}`);
+    });
+  };
+  monitor(page);
+  const studentContext = await browser.newContext({baseURL: 'http://127.0.0.1:3011'});
+  const learner = await studentContext.newPage();
+  monitor(learner);
+  const openFolder = (target, name) => target.getByRole('button', {name: new RegExp(`^Open folder ${name},`)}).click();
+  const root = target => target.getByRole('navigation', {name: 'Folder path'})
+    .getByRole('button', {name: 'Free Study Material', exact: true}).click();
+  const card = (target, title) => target.locator('article').filter({hasText: title});
+  const createFolder = async name => {
+    await page.getByLabel('New Folder Name').fill(name);
+    await page.getByRole('button', {name: 'Create Folder', exact: true}).click();
+    await expect(page.getByRole('button', {name: new RegExp(`^Open folder ${name},`)})).toBeVisible();
+  };
+  const upload = async (title, enabled) => {
+    await page.getByRole('button', {name: 'Add Free Study Material', exact: true}).click();
+    const form = page.getByRole('heading', {name: 'Publish Free Study Material', exact: true}).locator('..');
+    await form.getByLabel('Title', {exact: true}).fill(title);
+    await form.getByLabel('Choose File').setInputFiles({name: `${title}.pdf`, mimeType: 'application/pdf', buffer: samplePdf()});
+    await form.getByRole('switch', {name: 'Allow PDF download'}).setChecked(enabled);
+    await form.getByRole('button', {name: 'Publish Material'}).click();
+    await expect(card(page, title)).toBeVisible();
+  };
+  const downloadedBytes = async target => {
+    await target.getByRole('button', {name: 'Download', exact: true}).click();
+    await expect(target.getByRole('status')).toHaveText(/Saved in Downloads → Saved on this device/);
+    const title = await target.locator('h2').textContent();
+    return Buffer.from(await target.page().evaluate(async title => {
+      const {savedItems, savedPart} = await import('/assets/saved-content.js?v=merge-resolved-v1');
+      const item = (await savedItems('dummy-919876543210')).find(item => item.type === 'free-material' && item.title === title);
+      return Array.from(new Uint8Array(await (await savedPart(item, 1)).arrayBuffer()));
+    }, title));
+  };
+  try {
+    await page.setViewportSize({width: 1280, height: 900});
+    await signIn(page, '99999 99999');
+    await page.goto('/#admin');
+    await page.getByRole('button', {name: /^Free Study Material Publish/}).click();
+    await upload(rootTitle, true);
+    await createFolder(science);
+    await createFolder(emptyFolder);
+    await expect(card(page, rootTitle)).toBeVisible();
+    await openFolder(page, science);
+    await createFolder(chapter);
+    await openFolder(page, chapter);
+    await createFolder(biology);
+    await openFolder(page, biology);
+    await expect(page.getByText('No study materials in this folder yet.')).toBeVisible();
+    await upload(animal, true);
+    await upload(plants, false);
+    for (const width of [1280, 768, 390, 320]) {
+      await page.setViewportSize({width, height: 900});
+      await expect(page.getByRole('button', {name: 'Create Folder', exact: true})).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    await page.reload();
+    await page.getByRole('button', {name: /^Free Study Material Publish/}).click();
+    await expect(page.getByRole('button', {name: new RegExp(`^Open folder ${science},`)})).toBeVisible();
+    await openFolder(page, science);
+    await openFolder(page, chapter);
+    await openFolder(page, biology);
+    await expect(card(page, animal)).toContainText('Downloads on');
+    await expect(card(page, plants)).toContainText('View only');
+    const workspace = await (await request.get('/api/free-materials/workspace', {headers: admin})).json();
+    const animalId = workspace.items.find(item => item.title === animal).id;
+    const plantsId = workspace.items.find(item => item.title === plants).id;
+    const leafId = workspace.folders.find(folder => folder.name === biology).id;
+    expect((await request.get(`/api/free-materials/${plantsId}/download`, {headers: student})).status()).toBe(403);
+    await signIn(learner);
+    await learner.goto('/#home');
+    await learner.getByRole('link', {name: /Free Study Material/}).click();
+    await expect(card(learner, rootTitle)).toBeVisible();
+    await expect(card(learner, animal)).toHaveCount(0);
+    await openFolder(learner, emptyFolder);
+    await expect(learner.getByText('No study materials in this folder yet.')).toBeVisible();
+    await root(learner);
+    await openFolder(learner, science);
+    await openFolder(learner, chapter);
+    await openFolder(learner, biology);
+    await expect(learner).toHaveURL(new RegExp(`#free-materials\\?folder=${leafId}$`));
+    await learner.reload();
+    await expect(card(learner, animal)).toBeVisible();
+    const breadcrumbs = learner.getByRole('navigation', {name: 'Folder path'});
+    await expect(breadcrumbs.getByRole('link', {name: 'Home', exact: true})).toBeVisible();
+    for (const name of [science, chapter, biology]) await expect(breadcrumbs.getByRole('button', {name, exact: true})).toBeVisible();
+    for (const width of [1280, 768, 390, 320]) {
+      await learner.setViewportSize({width, height: 900});
+      await expect(card(learner, animal).getByRole('button', {name: 'Download'})).toBeVisible();
+      await expect(card(learner, plants).getByRole('button', {name: 'Download'})).toHaveCount(0);
+      expect(await learner.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    expect(await downloadedBytes(card(learner, animal))).toEqual(await (await request.get(`/api/free-materials/${animalId}/pages/1`, {headers: student})).body());
+    await card(learner, plants).getByRole('link', {name: 'View PDF'}).click();
+    await expect(learner.locator('.pdf-reader-pages img').first()).toBeVisible();
+    await expect(learner.getByRole('button', {name: 'Download', exact: true})).toHaveCount(0);
+    await learner.locator('.site-header').getByRole('button', {name: 'Back to Free study material'}).click();
+    await expect(learner).toHaveURL(new RegExp(`#free-materials\\?folder=${leafId}$`));
+    await breadcrumbs.getByRole('button', {name: science, exact: true}).click();
+    await expect(learner.getByRole('button', {name: new RegExp(`^Open folder ${chapter},`)})).toBeVisible();
+    await expect(card(learner, animal)).toHaveCount(0);
+    await openFolder(learner, chapter);
+    await openFolder(learner, biology);
+    await card(page, animal).getByRole('button', {name: 'Edit', exact: true}).click();
+    await card(page, animal).getByRole('switch', {name: 'Allow PDF download'}).uncheck();
+    await card(page, animal).getByRole('button', {name: 'Save Changes'}).click();
+    await expect(card(page, animal)).toContainText('View only');
+    await learner.reload();
+    await expect(card(learner, animal).getByRole('button', {name: 'Download'})).toHaveCount(0);
+    expect((await request.get(`/api/free-materials/${animalId}/download`, {headers: student})).status()).toBe(403);
+    await card(learner, animal).getByRole('link', {name: 'View PDF'}).click();
+    await expect(learner.locator('.pdf-reader-pages img').first()).toBeVisible();
+    await learner.locator('.site-header').getByRole('button', {name: 'Back to Free study material'}).click();
+    await card(page, animal).getByRole('button', {name: 'Edit', exact: true}).click();
+    const replacement = samplePdf('Replaced free study material');
+    await card(page, animal).getByLabel('Replace PDF (optional)').setInputFiles({name: 'replacement.pdf', mimeType: 'application/pdf', buffer: replacement});
+    await card(page, animal).getByRole('switch', {name: 'Allow PDF download'}).check();
+    await card(page, animal).getByRole('button', {name: 'Save Changes'}).click();
+    await expect(card(page, animal)).toContainText('Downloads on');
+    await learner.reload();
+    expect(await downloadedBytes(card(learner, animal))).toEqual(await (await request.get(`/api/free-materials/${animalId}/pages/1`, {headers: student})).body());
+    await page.getByRole('button', {name: 'Edit Folder', exact: true}).click();
+    await page.getByLabel('Folder Name', {exact: true}).fill(renamed);
+    await page.getByRole('button', {name: 'Save Folder', exact: true}).click();
+    await expect(page.getByRole('navigation', {name: 'Folder path'}).getByRole('button', {name: renamed, exact: true})).toBeVisible();
+    await learner.reload();
+    await expect(breadcrumbs.getByRole('button', {name: renamed, exact: true})).toBeVisible();
+    await card(page, plants).getByRole('button', {name: 'Delete', exact: true}).click();
+    await card(page, plants).getByRole('button', {name: 'Yes, Delete'}).click();
+    await expect(card(page, plants)).toHaveCount(0);
+    await learner.reload();
+    await expect(card(learner, plants)).toHaveCount(0);
+    await root(page);
+    await openFolder(page, science);
+    await page.getByRole('button', {name: 'Delete Folder', exact: true}).click();
+    await expect(page.getByRole('alert')).toContainText('all its subfolders and PDFs');
+    await page.getByRole('button', {name: 'Cancel', exact: true}).click();
+    await expect(page.getByRole('button', {name: 'Delete Folder', exact: true})).toBeVisible();
+    await page.getByRole('button', {name: 'Delete Folder', exact: true}).click();
+    await page.getByRole('button', {name: 'Yes, Delete'}).click();
+    await expect(page.getByRole('button', {name: new RegExp(`^Open folder ${science},`)})).toHaveCount(0);
+    await learner.reload();
+    await expect(learner).toHaveURL(/#free-materials$/);
+    await expect(card(learner, animal)).toHaveCount(0);
+    await expect(card(learner, rootTitle)).toBeVisible();
+    expect((await request.get(`/api/free-materials/${animalId}`, {headers: student})).status()).toBe(404);
+    expect(errors).toEqual([]);
+    expect(failures).toEqual([]);
+    expect(nativeDownloads).toEqual([]);
+  } finally {
+    const response = await request.get('/api/free-materials/workspace', {headers: admin});
+    const workspace = await response.json();
+    for (const folder of workspace.folders.filter(item => [science, emptyFolder].includes(item.name))) {
+      await request.delete(`/api/admin/free-materials/folders/${folder.id}`, {headers: admin});
+    }
+    for (const item of workspace.items.filter(item => item.title === rootTitle)) {
+      await request.delete(`/api/admin/free-materials/${item.id}`, {headers: admin});
+    }
+    await studentContext.close();
+  }
 });
 
 test('mobile page and admin back buttons return to the correct level', async ({page}) => {
@@ -903,8 +1074,8 @@ test('desktop admin sections have one back button and return through each level'
   await page.goto('/#admin');
   const workspaceBack = page.locator('main > .page-heading-row > .page-back');
   await expect(workspaceBack).toBeVisible();
-  for (const label of ['Free Study Material', 'Courses', 'Free Test Series', 'Support']) {
-    await page.locator('.admin-area-card').filter({hasText: label}).click();
+  for (const label of ['Free Study Material', 'Courses', 'Coming Soon Courses', 'Free Test Series', 'Support']) {
+    await page.locator('.admin-area-card').filter({has: page.getByText(label, {exact: true})}).click();
     await expect(workspaceBack).toBeVisible();
     await expect(workspaceBack).toHaveAttribute('aria-label', 'All Areas');
     await expect(page.locator('.admin-section-toolbar .admin-back-button')).toBeHidden();
@@ -1443,6 +1614,167 @@ test('course payment approval controls every course resource after refresh and s
   expect((await request.get(`/api/attempts/${attemptId}/result.pdf`, {headers: buyer})).status()).toBe(403);
 });
 
+for (const [layout, width, sources] of [['mobile', 390, ['course', 'series']], ['desktop', 1280, ['series', 'course']]]) {
+  test(`admin-enabled question papers save from course and Test Series into Downloads on ${layout}`, async ({page, context, request}) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({width, height: 844});
+    const headers = {Authorization: 'Bearer dummy:+919999999999'};
+    const title = `Paper Download ${layout} ${Date.now()}`;
+    const courseTitle = `${title} Course`;
+    const courseResponse = await request.post('/api/admin/courses', {headers,
+      data: {title: courseTitle, description: 'Question paper download verification', price: 10000}});
+    expect(courseResponse.status()).toBe(201);
+    const {id: courseId} = await courseResponse.json();
+    const testResponse = await request.post(`/api/admin/courses/${courseId}/tests`, {headers,
+      data: {title, questions: [{prompt: 'What is 2 + 2?', options: ['3', '4'], answer: 1}],
+        questionPaperDownload: false}});
+    expect(testResponse.status()).toBe(201);
+    const {id: testId} = await testResponse.json();
+    const studentHeaders = {Authorization: 'Bearer dummy:+919876543210'};
+    await request.get('/api/me', {headers: studentHeaders});
+    const payment = await request.post(`/api/courses/${courseId}/payment`, {headers: studentHeaders,
+      data: {reference: `PAPER${Date.now()}`}});
+    expect(payment.status()).toBe(201);
+    expect((await request.post(`/api/admin/payments/${(await payment.json()).id}/approve`,
+      {headers, data: {}})).status()).toBe(204);
+    await signIn(page, '99999 99999');
+    const studentContext = await context.browser().newContext({baseURL: 'http://127.0.0.1:3011',
+      viewport: {width, height: 844}});
+    const student = await studentContext.newPage();
+    const errors = [];
+    student.on('pageerror', error => errors.push(error.message));
+    const openListing = async source => {
+      await student.bringToFront();
+      if (source === 'course') {
+        await student.goto(`/#course/${courseId}`);
+        await student.reload();
+        await student.getByRole('tab', {name: 'Test', exact: true}).click();
+      } else {
+        await student.goto('/#test-series');
+        await student.reload();
+        await student.getByRole('button', {name: `Open tests for ${courseTitle}`, exact: true}).click();
+      }
+      return student.locator('.test-series-row').filter({hasText: title});
+    };
+    const setPermission = async enabled => {
+      await page.goto('/#admin');
+      await page.reload();
+      await page.getByRole('button', {name: /^Mock Tests/}).click();
+      const group = page.locator('.manage-test-course').filter({has: page.getByText(courseTitle, {exact: true})});
+      if (!await group.evaluate(node => node.open)) await group.locator(':scope > summary').click();
+      const test = page.locator('.manage-item').filter({hasText: title});
+      if (!await test.evaluate(node => node.open)) await test.locator('summary').first().click();
+      await test.getByRole('button', {name: 'Edit', exact: true}).click();
+      await test.getByRole('checkbox', {name: 'Enable Question Paper Download after first completed attempt'}).setChecked(enabled);
+      await test.getByRole('button', {name: 'Save Changes', exact: true}).click();
+      await expect(page.getByText(`“${title}” was updated.`, {exact: true})).toBeVisible();
+    };
+    try {
+      await signIn(student);
+      await student.goto(`/#test/${courseId}/${testId}`);
+      await student.getByRole('radio', {name: 'B 4', exact: true}).check();
+      student.once('dialog', dialog => dialog.accept());
+      await student.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+      await expect(student.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
+      await expect(student.getByRole('button', {name: 'Download Question Paper', exact: true})).toHaveCount(0);
+      await expect((await openListing('course')).getByRole('button', {name: 'Download Question Paper'})).toHaveCount(0);
+      await setPermission(true);
+      for (const source of sources) {
+        const row = await openListing(source);
+        await expect(row.getByRole('button', {name: 'Download Question Paper', exact: true})).toBeVisible();
+        await row.getByRole('button', {name: 'Download Question Paper', exact: true}).click();
+        await expect(row.locator('.status')).toHaveText(/(?:Saved|Already saved) in Downloads → Saved on this device/);
+        await expect(row.getByRole('button', {name: 'Download Question Paper'})).toBeEnabled();
+        await student.locator('#nav').getByRole('link', {name: 'Downloads', exact: true}).click();
+        const saved = student.locator('.download-row').filter({hasText: `${title} - Question Paper`});
+        await expect(saved).toHaveCount(1);
+        await student.reload();
+        await expect(saved).toHaveCount(1);
+        await saved.getByRole('link', {name: `Open ${title} - Question Paper`, exact: true}).click();
+        const image = student.getByRole('img', {name: `${title} - Question Paper, page 1`, exact: true});
+        await expect(image).toBeVisible();
+        await expect.poll(() => image.evaluate(node => node.complete && node.naturalWidth > 0)).toBe(true);
+        await expect(student.locator('iframe, object, embed')).toHaveCount(0);
+      }
+      await setPermission(false);
+      for (const source of sources) {
+        await expect((await openListing(source)).getByRole('button', {name: 'Download Question Paper'})).toHaveCount(0);
+      }
+      await student.locator('#nav').getByRole('link', {name: 'Downloads', exact: true}).click();
+      await student.getByRole('link', {name: `Open ${title} - Question Paper`, exact: true}).click();
+      await expect(student.getByText('Question paper download is disabled by the admin.', {exact: true})).toBeVisible();
+      await expect(student.getByRole('button', {name: 'Try Again', exact: true})).toBeVisible();
+      expect(errors).toEqual([]);
+    } finally {
+      await studentContext.close();
+    }
+  });
+}
+
+for (const [layout, live, width] of [['mobile mock', false, 390], ['mobile live', true, 390], ['desktop mock', false, 1280]]) {
+  test(`result download completes and Downloads eye previews stay inside the app on ${layout}`, async ({page, request}) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({width, height: 844});
+    const errors = [];
+    const failedRequests = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+    page.on('requestfailed', request => {
+      if (request.failure()?.errorText !== 'net::ERR_ABORTED') failedRequests.push(request.url());
+    });
+    const title = `Result Preview ${layout} ${Date.now()}`;
+    const headers = {Authorization: 'Bearer dummy:+919999999999'};
+    const ist = time => new Date(time + 330 * 60_000).toISOString().slice(0, 16);
+    const created = await request.post('/api/admin/free-tests', {headers, data: {
+      title, questions: [{prompt: 'What is 2 + 2?', options: ['3', '4'], answer: 1}],
+      durationMinutes: 60, marksPerQuestion: 1, negativeMark: 0, questionPaperDownload: true, live,
+      ...(live ? {startsAt: ist(Date.now() - 60_000), expiresAt: ist(Date.now() + 600_000), attemptsLimit: 3} : {}),
+    }});
+    expect(created.status()).toBe(201);
+    const {id} = await created.json();
+    await signIn(page);
+    await page.goto(`/#test/free-tests/${id}`);
+    await page.getByRole('radio', {name: 'B 4', exact: true}).check();
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+    await expect(page.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
+    const downloadResult = page.getByRole('button', {name: 'Download Result PDF', exact: true});
+    for (let repeat = 0; repeat < 2; repeat++) {
+      await downloadResult.click();
+      await expect(page.getByText(/(?:Saved|Already saved) in Downloads → Saved on this device/)).toBeVisible();
+      await expect(page.getByText('Preparing result PDF…', {exact: true})).toHaveCount(0);
+      await expect(downloadResult).toBeEnabled();
+    }
+    await page.getByRole('button', {name: 'Download Question Paper', exact: true}).click();
+    await expect(page.getByText(/Saved in Downloads → Saved on this device/)).toBeVisible();
+    await page.locator('#nav').getByRole('link', {name: 'Downloads', exact: true}).click();
+    const resultRow = page.locator('.download-row').filter({hasText: `${title} - Result`});
+    const paperRow = page.locator('.download-row').filter({hasText: `${title} - Question Paper`});
+    await expect(resultRow).toHaveCount(1);
+    await expect(paperRow).toHaveCount(1);
+    await page.reload();
+    for (const [kind, row] of [['Result', resultRow], ['Question Paper', paperRow]]) {
+      await row.getByRole('link', {name: `Open ${title} - ${kind}`, exact: true}).click();
+      await expect(page).toHaveURL(/#saved\/test-(result-)?pdf\//);
+      await expect(page.getByRole('region', {name: `${title} - ${kind} PDF pages`, exact: true})).toBeVisible();
+      const image = page.getByRole('img', {name: `${title} - ${kind}, page 1`, exact: true});
+      await expect(image).toBeVisible();
+      await expect.poll(() => image.evaluate(node => node.complete && node.naturalWidth > 0)).toBe(true);
+      await expect(page.locator('iframe, object, embed')).toHaveCount(0);
+      expect(page.url()).toMatch(/^http:\/\/127\.0\.0\.1:3011\//);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.reload();
+      await expect(page.getByRole('region', {name: `${title} - ${kind} PDF pages`, exact: true})).toBeVisible();
+      await expect.poll(() => image.evaluate(node => node.complete && node.naturalWidth > 0)).toBe(true);
+      await page.locator('#nav').getByRole('link', {name: 'Downloads', exact: true}).click();
+    }
+    expect(errors).toEqual([]);
+    expect(failedRequests).toEqual([]);
+  });
+}
+
 test('downloads page exposes separate PDF and Video tabs and persists items', async ({ page }) => {
   await signIn(page);
   await page.goto('/#downloads');
@@ -1581,6 +1913,162 @@ test('admin reviews imported Gujarati questions, fixes missing answers, and publ
   expect(JSON.parse(await json.inputValue())[0].reviewIssues).toBeUndefined();
 });
 
+for (const [layout, width, height] of [['desktop', 1280, 900], ['mobile', 390, 844]]) {
+  test(`Coming Soon real image lifecycle preserves Explore courses on ${layout}`, async ({page, context}) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({width, height});
+    await signIn(page, '99999 99999');
+    const learner = await context.browser().newContext({baseURL: 'http://127.0.0.1:3011', viewport: {width, height}});
+    const home = await learner.newPage();
+    await signIn(home);
+    const errors = [];
+    const failedRequests = [];
+    for (const browserPage of [page, home]) {
+      browserPage.on('pageerror', error => errors.push(error.message));
+      browserPage.on('console', message => {
+        if (message.type() === 'error') errors.push(message.text());
+      });
+      browserPage.on('requestfailed', request => {
+        if (request.failure()?.errorText !== 'net::ERR_ABORTED') {
+          failedRequests.push(`${request.failure()?.errorText} ${request.url()}`);
+        }
+      });
+      browserPage.on('response', response => {
+        if (response.status() >= 400) failedRequests.push(`${response.status()} ${response.url()}`);
+      });
+    }
+    const openAdmin = async () => {
+      await page.goto('/#admin');
+      await page.getByRole('button', {name: /Coming Soon Courses Upload or replace/}).click();
+      await expect(page.getByText('Loading image...', {exact: true})).toBeHidden();
+    };
+    const form = page.locator('.coming-soon-form');
+    const preview = form.getByRole('img', {name: 'Coming Soon course image'});
+    const carousel = home.getByRole('region', {name: 'Course covers'});
+    const coming = carousel.getByRole('group', {name: 'Coming Soon course', exact: true});
+    const loadedImage = async image => {
+      await expect.poll(() => image.evaluate(node => node.complete && node.naturalWidth > 0)).toBe(true);
+    };
+    const fits = async browserPage => {
+      expect(await browserPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    };
+    try {
+      await openAdmin();
+      if (await form.getByRole('button', {name: 'Remove Image'}).isVisible()) {
+        await form.getByRole('button', {name: 'Remove Image'}).click();
+        await expect(form.getByText('Course image removed from Explore courses.')).toBeVisible();
+      }
+      await expect(form.locator('.field')).toHaveCount(1);
+      await expect(form.getByLabel('Upload Course Image')).toHaveCount(1);
+      await expect(form.locator('input, select, textarea')).toHaveCount(1);
+      await expect(form.getByLabel('Upload Course Image')).not.toHaveAttribute('multiple');
+      await expect(preview).toHaveCount(0);
+      await home.goto('/#home');
+      await home.reload();
+      await expect(carousel.getByRole('link')).not.toHaveCount(0);
+      const courseLinks = await carousel.getByRole('link').evaluateAll(nodes => nodes.map(node => ({
+        href: node.getAttribute('href'), label: node.getAttribute('aria-label'),
+      })));
+      await expect(coming).toHaveCount(0);
+      await expect(home.locator('.home-discovery').getByText('Coming Soon', {exact: true})).toHaveCount(0);
+      await fits(page);
+      await fits(home);
+      let firstSource;
+      for (const [index, background] of ['#3254a0', '#df6920'].entries()) {
+        const buffer = await sharp({create: {width: 640, height: 360, channels: 3, background}}).png().toBuffer();
+        await page.bringToFront();
+        await form.getByLabel('Upload Course Image').setInputFiles({name: `course-${index}.png`, mimeType: 'image/png', buffer});
+        await form.getByRole('button', {name: 'Save Image'}).click();
+        await expect(form.getByText('Course image saved. It is now visible in Explore courses.')).toBeVisible();
+        await loadedImage(preview);
+        const source = await preview.getAttribute('src');
+        expect(source).toMatch(/^\/api\/publishing-images\/[a-f0-9]{64}$/);
+        if (index === 0) firstSource = source;
+        else expect(source).not.toBe(firstSource);
+        await page.reload();
+        await page.getByRole('button', {name: /Coming Soon Courses Upload or replace/}).click();
+        await expect(preview).toHaveAttribute('src', source);
+        await loadedImage(preview);
+        await home.bringToFront();
+        await home.goto('/#catalog');
+        await home.locator('#nav').getByRole('link', {name: 'Home', exact: true}).click();
+        await expect(coming).toHaveCount(1);
+        await expect(coming).toHaveAttribute('class', /home-course-slide/);
+        await home.getByRole('button', {name: /Show course \d+ of \d+: Coming Soon/}).click();
+        const image = coming.getByRole('img');
+        await expect(image).toHaveAttribute('src', source);
+        await loadedImage(image);
+        await expect(coming.getByRole('link')).toHaveCount(0);
+        expect(await carousel.getByRole('link').evaluateAll(nodes => nodes.map(node => ({
+          href: node.getAttribute('href'), label: node.getAttribute('aria-label'),
+        })))).toEqual(courseLinks);
+        await fits(page);
+        await fits(home);
+      }
+      await page.bringToFront();
+      await form.getByLabel('Upload Course Image').setInputFiles({name: 'unsupported.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a')});
+      await form.getByRole('button', {name: 'Save Image'}).click();
+      await expect(form.getByText('Choose JPEG, PNG, or WebP images no larger than 6 MB each.')).toBeVisible();
+      await form.getByLabel('Upload Course Image').setInputFiles({name: 'large.png', mimeType: 'image/png', buffer: Buffer.alloc(6 * 1024 * 1024 + 1)});
+      await form.getByRole('button', {name: 'Save Image'}).click();
+      await expect(form.getByText('Choose JPEG, PNG, or WebP images no larger than 6 MB each.')).toBeVisible();
+      await loadedImage(preview);
+      await form.getByRole('button', {name: 'Remove Image'}).click();
+      await expect(form.getByText('Course image removed from Explore courses.')).toBeVisible();
+      await expect(preview).toHaveCount(0);
+      await home.bringToFront();
+      await home.goto('/#catalog');
+      await home.locator('#nav').getByRole('link', {name: 'Home', exact: true}).click();
+      await expect(coming).toHaveCount(0);
+      await home.reload();
+      await expect(carousel.getByRole('link')).toHaveCount(courseLinks.length);
+      await expect(coming).toHaveCount(0);
+      await home.getByRole('button', {name: new RegExp(`Show course 1 of ${courseLinks.length}:`)}).click();
+      const firstCourse = carousel.getByRole('link').first();
+      await firstCourse.click();
+      await expect(home).toHaveURL(new RegExp(courseLinks[0].href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'));
+      await expect(home.getByRole('heading', {name: courseLinks[0].label.replace('View course: ', ''), exact: true})).toBeVisible();
+      await page.reload();
+      await page.getByRole('button', {name: /Coming Soon Courses Upload or replace/}).click();
+      await expect(preview).toHaveCount(0);
+      await expect(form.getByRole('button', {name: 'Remove Image'})).toBeHidden();
+      expect(errors).toEqual([]);
+      expect(failedRequests).toEqual([]);
+    } finally {
+      await learner.close();
+    }
+  });
+}
+
+test('Coming Soon reports unreadable image upload and keeps the saved preview until a successful retry', async ({page}) => {
+  await signIn(page, '99999 99999');
+  await page.goto('/#admin');
+  await page.getByRole('button', {name: /Coming Soon Courses Upload or replace/}).click();
+  const form = page.locator('.coming-soon-form');
+  const file = form.getByLabel('Upload Course Image');
+  const save = form.getByRole('button', {name: 'Save Image'});
+  const preview = form.getByRole('img', {name: 'Coming Soon course image'});
+  const buffer = await sharp({create: {width: 320, height: 180, channels: 3, background: '#234566'}}).png().toBuffer();
+  await file.setInputFiles({name: 'valid.png', mimeType: 'image/png', buffer});
+  await save.click();
+  await expect(form.getByText('Course image saved. It is now visible in Explore courses.')).toBeVisible();
+  const source = await preview.getAttribute('src');
+  await file.setInputFiles({name: 'unreadable.png', mimeType: 'image/png', buffer: Buffer.from('not an image')});
+  const rejected = page.waitForResponse(response => response.url().endsWith('/api/admin/publishing-images') && response.status() === 422);
+  await save.click();
+  await rejected;
+  await expect(form.getByText('This image could not be read or is larger than 24 megapixels.')).toBeVisible();
+  await expect(save).toBeEnabled();
+  await expect(file).toBeEnabled();
+  await expect(preview).toHaveAttribute('src', source);
+  await file.setInputFiles({name: 'retry.png', mimeType: 'image/png', buffer});
+  await save.click();
+  await expect(form.getByText('Course image saved. It is now visible in Explore courses.')).toBeVisible();
+  await expect(preview).toHaveAttribute('src', source);
+  await form.getByRole('button', {name: 'Remove Image'}).click();
+  await expect(form.getByText('Course image removed from Explore courses.')).toBeVisible();
+});
+
 test('admin can create and edit course details locally', async ({ page }) => {
   const suffix = Date.now();
   const title = `Local Course ${suffix}`;
@@ -1634,7 +2122,10 @@ test('admin can create, edit and delete course content folders locally', async (
   await create.getByLabel('New Folder Name').fill(parentName);
   await create.getByRole('button', {name: 'Create Folder'}).click();
   await expect(page.getByText('Folder created.')).toBeVisible();
+  const refreshed = page.waitForResponse(response => response.url().includes('/workspace?kind=content') && response.ok());
   await page.getByRole('button', {name: 'Refresh folders and content'}).click();
+  await refreshed;
+  await expect(page.getByText('Refreshing folders…', {exact: true})).toHaveCount(0);
   await expect(page.locator('.workspace-folder summary strong').filter({hasText: parentName})).toBeVisible();
   await create.getByLabel('New Folder Name').fill(initialName);
   await create.getByRole('button', {name: 'Create Folder'}).click();
@@ -1804,6 +2295,8 @@ test('PYQs and Syllabus PDFs respect save permissions and appear in Downloads', 
   await expect(page.getByText('Learning resource published.')).toBeVisible();
 
   const pyqManageItem = page.locator('.manage-item').filter({hasText: pyqTitle});
+  const pyqGroup = page.locator('.manage-test-course').filter({has: pyqManageItem});
+  if (!await pyqGroup.evaluate(node => node.open)) await pyqGroup.locator(':scope > summary').click();
   await expect(pyqManageItem).toBeVisible();
   await pyqManageItem.getByRole('button', {name: 'Edit'}).click();
   const pyqEditor = pyqManageItem.locator('.manage-editor');
@@ -1829,7 +2322,7 @@ test('PYQs and Syllabus PDFs respect save permissions and appear in Downloads', 
   const downloadBox = await page.getByRole('button', {name: 'Save to Downloads'}).boundingBox();
   expect(Math.abs(topbarBox.x + topbarBox.width - downloadBox.x - downloadBox.width)).toBeLessThan(8);
   await page.getByRole('button', {name: 'Save to Downloads'}).click();
-  await expect(page.getByText('Saved inside the app. Open it from Downloads.')).toBeVisible();
+  await expect(page.getByText(/Saved in Downloads → Saved on this device/)).toBeVisible();
   await page.goto('/#downloads');
   await expect(page.locator('.download-row').filter({hasText: pyqTitle})).toBeVisible();
   await page.locator('.download-row').filter({hasText: pyqTitle}).getByRole('link', {name: 'Open'}).click();

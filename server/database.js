@@ -79,6 +79,9 @@ export function openDatabase(path) {
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY, value TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS publishing_images (
+      id TEXT PRIMARY KEY, image BLOB NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS payment_settings (
       id INTEGER PRIMARY KEY CHECK (id=1), upi_id TEXT NOT NULL DEFAULT '',
       payee_name TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT 'upi',
@@ -94,7 +97,7 @@ export function openDatabase(path) {
       created_at TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS course_folders (
-      id TEXT PRIMARY KEY, course TEXT NOT NULL REFERENCES courses, kind TEXT NOT NULL CHECK(kind IN ('content', 'tests')),
+      id TEXT PRIMARY KEY, course TEXT REFERENCES courses, kind TEXT NOT NULL CHECK(kind IN ('content', 'tests')),
       name TEXT NOT NULL, parent_id TEXT
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS course_folder_siblings
@@ -111,6 +114,42 @@ export function openDatabase(path) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS student_schedules_uid ON student_schedules (uid);
   `);
+  if (db.prepare('PRAGMA table_info(course_folders)').all().find(column => column.name === 'course').notnull) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        ALTER TABLE course_folders RENAME TO legacy_course_folders;
+        CREATE TABLE course_folders (
+          id TEXT PRIMARY KEY, course TEXT REFERENCES courses, kind TEXT NOT NULL CHECK(kind IN ('content', 'tests')),
+          name TEXT NOT NULL, parent_id TEXT
+        ) STRICT;
+        INSERT INTO course_folders (rowid, id, course, kind, name, parent_id)
+          SELECT rowid, id, course, kind, name, parent_id FROM legacy_course_folders;
+        DROP TABLE legacy_course_folders;
+        CREATE UNIQUE INDEX course_folder_siblings
+          ON course_folders (course, kind, COALESCE(parent_id, ''), name);
+        COMMIT;
+      `);
+    } catch (error) {
+      db.exec('ROLLBACK');
+      db.close();
+      throw error;
+    }
+  }
+  const folderColumns = new Set(db.prepare('PRAGMA table_info(course_folders)').all().map(column => column.name));
+  if (!folderColumns.has('scope')) db.exec(`ALTER TABLE course_folders ADD COLUMN scope TEXT NOT NULL DEFAULT 'course'
+    CHECK((scope='course' AND course IS NOT NULL) OR (scope='free-materials' AND course IS NULL))`);
+  for (const column of ['created_at', 'updated_at']) {
+    if (!folderColumns.has(column)) db.exec(`ALTER TABLE course_folders ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS free_material_folder_siblings
+    ON course_folders (kind, COALESCE(parent_id, ''), name) WHERE scope='free-materials'`);
+  const freeColumns = new Set(db.prepare('PRAGMA table_info(free_materials)').all().map(column => column.name));
+  if (!freeColumns.has('folder_id')) db.exec('ALTER TABLE free_materials ADD COLUMN folder_id TEXT');
+  if (!freeColumns.has('updated_at')) {
+    db.exec("ALTER TABLE free_materials ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
+    db.exec('UPDATE free_materials SET updated_at=created_at');
+  }
   for (const table of ['tests', 'books', 'chapter_videos']) {
     const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     if (!columns.has('folder_id')) db.exec(`ALTER TABLE ${table} ADD COLUMN folder_id TEXT`);
@@ -163,6 +202,9 @@ export function openDatabase(path) {
   const courseColumns = new Set(db.prepare('PRAGMA table_info(courses)').all().map(column => column.name));
   if (!courseColumns.has('downloads_enabled')) db.exec('ALTER TABLE courses ADD COLUMN downloads_enabled INTEGER NOT NULL DEFAULT 0');
   if (!courseColumns.has('archived')) db.exec('ALTER TABLE courses ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
+  if (!courseColumns.has('is_visible')) db.exec('ALTER TABLE courses ADD COLUMN is_visible INTEGER NOT NULL DEFAULT 1 CHECK(is_visible IN (0,1))');
+  if (!testColumns.has('is_visible')) db.exec('ALTER TABLE tests ADD COLUMN is_visible INTEGER NOT NULL DEFAULT 1 CHECK(is_visible IN (0,1))');
+  if (!studentColumns.has('email')) db.exec("ALTER TABLE students ADD COLUMN email TEXT NOT NULL DEFAULT ''");
   const additions = [
     ['payment_status', "TEXT NOT NULL DEFAULT 'pending'"],
     ['transaction_ref', 'TEXT NOT NULL DEFAULT \'\''],

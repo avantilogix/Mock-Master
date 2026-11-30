@@ -1,5 +1,97 @@
 import { folderBody, folderSubtree, folderView, idInput, itemFolderBody, itemTypeInput, kindInput, validateFolder, validateItemFolder } from './workspace.js';
 import { fail } from './documents.js';
+import { randomUUID } from 'node:crypto';
+
+export function freeMaterialFolders(api, store) {
+  return {
+    publicRoutes: () => api.get('/free-materials/workspace', async (_req, res) => res.json(await store.read())),
+    adminRoutes: () => {
+      api.post('/admin/free-materials/folders', async (req, res) => {
+        const input = folderBody(req.body, true);
+        if (input.kind !== 'content') fail(422, 'Free study material folders contain PDFs.');
+        const now = new Date().toISOString();
+        const folder = {id: randomUUID(), ...input, createdAt: now, updatedAt: now};
+        await store.mutate(workspace => {
+          validateFolder(workspace.folders, folder);
+          workspace.createFolder(folder);
+        });
+        res.status(201).json(folder);
+      });
+      api.patch('/admin/free-materials/folders/:folderId', async (req, res) => {
+        idInput(req.params.folderId);
+        const patch = folderBody(req.body);
+        const folder = await store.mutate(workspace => {
+          const current = workspace.folders.find(item => item.id === req.params.folderId);
+          if (!current) fail(404, 'Folder not found.');
+          const updated = {...current, ...patch, updatedAt: new Date().toISOString()};
+          validateFolder(workspace.folders, updated);
+          workspace.updateFolder(updated);
+          return updated;
+        });
+        res.json(folder);
+      });
+      api.delete('/admin/free-materials/folders/:folderId', async (req, res) => {
+        idInput(req.params.folderId);
+        const files = await store.mutate(workspace => {
+          const {ids} = folderSubtree(workspace.folders, req.params.folderId);
+          const items = workspace.items.filter(item => ids.has(item.folderId));
+          if (ids.size + items.length + 1 > 500) fail(409,
+            'This folder contains too many items to delete at once. Delete smaller subfolders first.');
+          for (const item of items) workspace.deleteMaterial(item.id);
+          for (const id of ids) workspace.deleteFolder(id);
+          return items.map(item => item.pdfFile).filter(Boolean);
+        });
+        const warning = await store.cleanup(files);
+        res.json({deleted: true, ...(warning ? {warning} : {})});
+      });
+    },
+  };
+}
+
+export function firebaseFreeMaterialWorkspace({db, bucket, value, view}) {
+  const foldersFor = () => db.collection('courseFolders').where('scope', '==', 'free-materials');
+  const folders = snapshot => snapshot.docs.map(value).map(folder => ({
+    ...folderView(folder), createdAt: folder.createdAt, updatedAt: folder.updatedAt,
+  }));
+  const itemsFor = () => db.collection('freeMaterials');
+  const lockRef = db.collection('settings').doc('free-material-workspace');
+  return {
+    read: async () => {
+      const [folderSnapshot, itemSnapshot] = await Promise.all([foldersFor().get(), itemsFor().get()]);
+      return {folders: folders(folderSnapshot),
+        items: itemSnapshot.docs.map(value).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(view)};
+    },
+    mutate: operation => db.runTransaction(async tx => {
+      const [lock, folderSnapshot, itemSnapshot] = await Promise.all([
+        tx.get(lockRef), tx.get(foldersFor()), tx.get(itemsFor()),
+      ]);
+      const result = operation({
+        folders: folders(folderSnapshot), items: itemSnapshot.docs.map(value),
+        createFolder: ({id, ...folder}) => tx.create(db.collection('courseFolders').doc(id),
+          {...folder, course: null, scope: 'free-materials'}),
+        updateFolder: ({id, ...folder}) => tx.update(db.collection('courseFolders').doc(id), folder),
+        deleteFolder: id => tx.delete(db.collection('courseFolders').doc(id)),
+        createMaterial: (id, item) => tx.create(itemsFor().doc(id), item),
+        updateMaterial: (id, item) => tx.update(itemsFor().doc(id), item),
+        deleteMaterial: id => tx.delete(itemsFor().doc(id)),
+      });
+      tx.set(lockRef, {workspaceVersion: (lock.data()?.workspaceVersion || 0) + 1});
+      return result;
+    }),
+    cleanup: async files => {
+      let warning = '';
+      for (const file of files) {
+        try {
+          await bucket.file(file).delete({ignoreNotFound: true});
+        } catch (error) {
+          console.error('Folder media cleanup failed:', file, error.code);
+          warning = 'The folder was deleted, but some stored PDF files could not be removed.';
+        }
+      }
+      return warning;
+    },
+  };
+}
 
 export function registerWorkspaceRoutes(api, { db, bucket, value, course }) {
   const foldersFor = id => db.collection('courseFolders').where('course', '==', id);

@@ -14,7 +14,7 @@ export function courseCutoff(date) {
 }
 
 export function visibleCourses(items, now = Date.now()) {
-  return items.filter(item => !item.publicLearning && !item.archived &&
+  return items.filter(item => !item.publicLearning && !item.archived && item.isVisible !== false &&
     (courseCutoff(item.expiresOn) ?? Infinity) > now);
 }
 
@@ -46,13 +46,20 @@ export async function encodeCover(buffer) {
   fail(422, 'Choose a JPEG, PNG, or WebP image.');
 }
 
-export function publishingMedia(api, { bucket, processDocument }) {
-  api.get('/publishing-images/:id', async (req, res) => {
-    if (!imageId.test(req.params.id)) fail(404, 'Image not found.');
-    const [image] = await bucket.file(pathFor(req.params.id)).download().catch(error => {
+export function publishingMedia(api, { bucket, processDocument, storage = {
+  download: async id => {
+    const [image] = await bucket.file(pathFor(id)).download().catch(error => {
       if (error.code === 404) fail(404, 'Image not found.');
       throw error;
     });
+    return image;
+  },
+  save: (id, bytes) => bucket.file(pathFor(id)).save(bytes, { resumable: false, contentType: 'image/webp' }),
+  exists: async id => (await bucket.file(pathFor(id)).exists())[0],
+} }) {
+  api.get('/publishing-images/:id', async (req, res) => {
+    if (!imageId.test(req.params.id)) fail(404, 'Image not found.');
+    const image = await storage.download(req.params.id);
     res.set('Cache-Control', 'public, max-age=31536000, immutable').type('image/webp').send(image);
   });
   return {
@@ -62,7 +69,7 @@ export function publishingMedia(api, { bucket, processDocument }) {
           const bytes = await processDocument(() => encodeCover(req.body));
           // Covers are public marketing assets, shared safely when identical content is uploaded.
           const id = createHash('sha256').update(bytes).digest('hex');
-          await bucket.file(pathFor(id)).save(bytes, { resumable: false, contentType: 'image/webp' });
+          await storage.save(id, bytes);
           res.status(201).json({ id });
         });
     },
@@ -73,9 +80,28 @@ export function publishingMedia(api, { bucket, processDocument }) {
         fail(422, 'Add 1 to 8 different cover images.');
       }
       if (!ids.length) return [];
-      const existing = await Promise.all(ids.map(id => bucket.file(pathFor(id)).exists()));
-      if (existing.some(([exists]) => !exists)) fail(422, 'One or more cover images are missing. Upload them again.');
+      const existing = await Promise.all(ids.map(id => storage.exists(id)));
+      if (existing.some(exists => !exists)) fail(422, 'One or more cover images are missing. Upload them again.');
       return ids;
+    },
+  };
+}
+
+export function comingSoonCourses(api, { media, read, save, remove }) {
+  api.get('/coming-soon-course', async (_req, res) => res.json({ image: await read() || null }));
+  return {
+    adminRoutes() {
+      api.put('/admin/coming-soon-course', async (req, res) => {
+        const image = req.body?.image;
+        if (typeof image !== 'string' || !imageId.test(image)) fail(422, 'Upload a course image before saving.');
+        await media.validate([image]);
+        await save(image);
+        res.json({ image });
+      });
+      api.delete('/admin/coming-soon-course', async (_req, res) => {
+        await remove();
+        res.sendStatus(204);
+      });
     },
   };
 }

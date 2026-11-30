@@ -55,7 +55,7 @@ export function validateFolder(folders, folder) {
   const byId = new Map(folders.map(item => [item.id, item]));
   if (folder.parentId !== null) {
     let parent = byId.get(folder.parentId);
-    if (!parent || parent.kind !== folder.kind) fail(422, 'Parent folder must belong to this course and kind.');
+    if (!parent || parent.kind !== folder.kind) fail(422, 'Parent folder must belong to this workspace and kind.');
     const seen = new Set([folder.id]);
     while (parent) {
       if (seen.has(parent.id)) fail(422, 'A folder cannot be moved into itself or its descendants.');
@@ -69,7 +69,7 @@ export function validateFolder(folders, folder) {
 
 export function validateItemFolder(folders, folderId, kind) {
   if (folderId !== null && !folders.some(folder => folder.id === folderId && folder.kind === kind)) {
-    fail(422, 'Folder must belong to this course and item kind.');
+    fail(422, 'Folder must belong to this workspace and item kind.');
   }
 }
 

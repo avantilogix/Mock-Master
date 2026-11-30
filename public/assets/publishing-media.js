@@ -3,17 +3,17 @@ import {button, el, field, rule} from './ui.js';
 
 const imageUrl = id => `/api/publishing-images/${encodeURIComponent(id)}`;
 
-export function coverPicker(ctx, {existing = [], required = false} = {}) {
-  const file = rule(el('input', {type: 'file', multiple: '', accept: '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp',
+export function coverPicker(ctx, {existing = [], required = false, single = false, label = 'Cover Images'} = {}) {
+  const file = rule(el('input', {type: 'file', multiple: single ? null : '', accept: '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp',
     required: required ? '' : null}), (_, control) => {
     const files = [...control.files];
-    if (files.length > 8) return 'Choose no more than 8 images.';
+    if (files.length > (single ? 1 : 8)) return single ? 'Choose one image.' : 'Choose no more than 8 images.';
     if (files.some(item => !/\.(jpe?g|png|webp)$/i.test(item.name) || item.size > 6 * 1024 * 1024)) {
       return 'Choose JPEG, PNG, or WebP images no larger than 6 MB each.';
     }
     return '';
   });
-  const node = field('Cover Images', file, existing.length ?
+  const node = field(label, file, single ? 'Choose one JPEG, PNG, or WebP image up to 6 MB. Save it to show it on Home.' : existing.length ?
     `Current gallery: ${existing.length} images. Select 1–8 images to replace it, or leave blank to keep it.` :
     `${required ? 'Add' : 'Optional: add'} 1–8 JPEG, PNG, or WebP images (6 MB each). These are visible to students.`);
   const feedback = el('p', {class: 'muted cover-selection', role: 'status'});

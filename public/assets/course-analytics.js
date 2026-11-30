@@ -1,0 +1,74 @@
+import {api} from './services.js';
+import {bindForm, button, el, field, formatDate, idPart, loadInto, panel, status} from './ui.js?v=merge-resolved-v1';
+
+const money = value => new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(value / 100);
+
+export function courseAnalyticsPanel(ctx) {
+  const searchCourses = el('input', {type: 'search', 'aria-label': 'Search courses', placeholder: 'Search courses…'});
+  const course = el('select', {'aria-label': 'Select course'});
+  const search = el('input', {type: 'search', maxlength: '200', placeholder: 'Student name, email or phone'});
+  const from = el('input', {type: 'date'}), to = el('input', {type: 'date'});
+  const pageSize = el('select', {}, ...[10, 20, 50].map(size => el('option', {value: String(size)}, String(size))));
+  pageSize.value = '20';
+  const apply = button('Apply Filters', null, 'submit');
+  const feedback = status();
+  const report = el('div', {class: 'course-analytics-report'});
+  const form = el('form', {class: 'course-analytics-filters'},
+    field('Search students', search), field('From date (IST)', from), field('To date (IST)', to),
+    field('Rows per page', pageSize), apply, feedback);
+  const node = panel('Course-Wise Analytics', field('Search courses', searchCourses), field('Select course', course),
+    el('p', {class: 'muted'}, 'Revenue includes approved course payments only.'),
+    form, report);
+  let courses = [], page = 1, version = 0;
+  const selectOptions = () => {
+    const selected = course.value;
+    course.replaceChildren(el('option', {value: ''}, 'Choose a course'),
+      ...courses.filter(item => item.title.toLocaleLowerCase().includes(searchCourses.value.trim().toLocaleLowerCase()))
+        .map(item => el('option', {value: item.id}, `${item.title}${item.archived ? ' (Removed)' : ''}`)));
+    course.value = selected;
+  };
+  searchCourses.addEventListener('input', selectOptions);
+  const load = () => {
+    const current = ++version;
+    if (!course.value) {
+      report.replaceChildren(el('p', {class: 'empty'}, 'Choose a course to view its payment records.'));
+      return;
+    }
+    const query = new URLSearchParams({search: search.value, from: from.value, to: to.value,
+      page: String(page), pageSize: pageSize.value});
+    loadInto(report, ctx, async () => {
+      const result = await api(`/admin/courses/${idPart(course.value)}/analytics?${query}`, {ctx, auth: true});
+      if (!ctx.current() || current !== version) return;
+      const summary = result.summary;
+      const cards = el('div', {class: 'grid'}, ...[
+        ['Course Name', result.course.title], ['Total Students Purchased', String(summary.students)],
+        ['Total Successful Purchases', String(summary.successfulPurchases)], ['Total Revenue', money(summary.grossRevenue)],
+        ['Average Revenue Per Purchase', money(summary.averageRevenue)],
+      ].map(([label, value]) => el('article', {class: 'panel'}, el('h3', {}, label), el('strong', {}, value))));
+      const table = el('table', {class: 'course-analytics-table'},
+        el('thead', {}, el('tr', {}, ...['Student Name', 'Email', 'Phone', 'Course Name', 'Purchase Date', 'Amount Paid',
+          'Payment Status', 'Transaction ID'].map(label => el('th', {scope: 'col'}, label)))),
+        el('tbody', {}, ...result.purchases.map(row => el('tr', {},
+            ...[row.name || 'Not provided', row.email || 'Not provided', row.phone || 'Not provided', row.courseName,
+              row.date ? formatDate(row.date) : 'Not recorded', money(row.amount), `${row.status}${row.duplicate ? ' — Duplicate transaction (excluded)' : ''}`,
+              row.transactionId || 'Not recorded'].map(value => el('td', {}, value))))));
+      const previous = button('Previous page', 'secondary'), next = button('Next page', 'secondary');
+      previous.disabled = page <= 1;
+      next.disabled = page >= result.pages;
+      previous.addEventListener('click', () => { page--; load(); });
+      next.addEventListener('click', () => { page++; load(); });
+      report.replaceChildren(cards, el('p', {class: 'muted'}, 'Summary follows the current filters. Average is revenue per successful purchase. Duplicate transaction references are excluded from totals.'),
+        result.purchases.length ? el('div', {class: 'course-analytics-scroll', tabindex: '0',
+          role: 'region', 'aria-label': 'Course purchase records'}, table) :
+          el('p', {class: 'empty'}, 'No payment records match these filters.'),
+        el('div', {class: 'actions'}, previous, el('span', {}, `Page ${page} of ${result.pages} · ${result.total} records`), next));
+    });
+  };
+  course.addEventListener('change', () => { page = 1; load(); });
+  bindForm(form, apply, feedback, async () => { page = 1; load(); });
+  return {node, reload: () => loadInto(report, ctx, async () => {
+    courses = await api('/admin/courses?includeArchived=1', {ctx, auth: true});
+    selectOptions();
+    load();
+  })};
+}

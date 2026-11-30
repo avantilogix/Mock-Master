@@ -1,5 +1,6 @@
 import {api} from './services.js';
 import {coverGallery} from './publishing-media.js';
+import {downloadMessage, downloadQuestionPaper, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {bindForm, button, createPaymentDialog, el, entries, expandableSummary, field, firstAttemptScore, formatDate, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
 
 export const upiReference = control => rule(control, value =>
@@ -89,7 +90,7 @@ function courseSlider(courses, slides, {label, dotName, className}) {
     track, courses.length > 1 ? dotList : null);
 }
 
-function courseDiscovery(rows, me, uid) {
+function courseDiscovery(rows, me, uid, comingImage = null) {
   rows = rows.filter(course => !course.expired);
   const sections = [];
   const available = new Map(rows.filter(course => !owns(me, course.id)).map(course => [String(course.id), course]));
@@ -123,16 +124,22 @@ function courseDiscovery(rows, me, uid) {
     });
     sections.push(section);
   }
-  if (!rows.length) return sections;
+  if (!rows.length && !comingImage) return sections;
   const slides = rows.map(course => {
     const slide = link('', `#course/${idPart(course.id)}`, 'home-course-slide');
     slide.setAttribute('aria-label', `View course: ${course.title}`);
     slide.append(courseCover(course, 'home-slider-cover'), el('span', {class: 'home-slide-title'}, course.title));
     return slide;
   });
+  const sliderItems = [...rows];
+  if (comingImage) {
+    sliderItems.push({title: 'Coming Soon'});
+    slides.push(el('div', {class: 'home-course-slide home-coming-soon', role: 'group', 'aria-label': 'Coming Soon course'},
+      coverGallery({title: 'Coming Soon course', images: [comingImage]}, 'home-slider-cover')));
+  }
   sections.push(el('section', {class: 'home-course-discovery', 'aria-labelledby': 'home-course-discovery-title'},
     el('div', {class: 'section-heading'}, el('h2', {id: 'home-course-discovery-title'}, 'Explore courses')),
-    courseSlider(rows, slides, {label: 'Course covers', dotName: 'course', className: 'home-cover-slider'})));
+    courseSlider(sliderItems, slides, {label: 'Course covers', dotName: 'course', className: 'home-cover-slider'})));
   return sections;
 }
 
@@ -163,10 +170,40 @@ function courseCard(course, index, me, ctx, myCourse = false) {
 export function showDashboard(main, ctx, me, userDisplayName) {
   const courses = el('div', {class: 'grid'});
   const discovery = el('div', {class: 'home-discovery'});
+  const comingFeedback = status();
+  const comingRetry = button('Try Again', 'secondary');
+  const comingNotice = el('div', {hidden: ''}, comingFeedback, comingRetry);
+  let discoveryRows;
+  let comingImage = null;
+  const renderDiscovery = () => {
+    if (discoveryRows && ctx.current()) {
+      discovery.replaceChildren(...courseDiscovery(discoveryRows, me, ctx.user?.uid, comingImage));
+    }
+  };
+  const refreshComingImage = () => {
+    if (!ctx.current() || document.visibilityState !== 'visible') return;
+    run(comingRetry, comingFeedback, async () => {
+      try {
+        const {image} = await api('/coming-soon-course', {ctx});
+        if (image !== comingImage) {
+          comingImage = image;
+          renderDiscovery();
+        }
+        comingNotice.hidden = true;
+        say(comingFeedback, '');
+      } catch (error) {
+        if (ctx.current() && error.name !== 'AbortError') comingNotice.hidden = false;
+        throw error;
+      }
+    }, '');
+  };
+  comingRetry.addEventListener('click', refreshComingImage);
+  window.addEventListener('focus', refreshComingImage, {signal: ctx.signal});
+  document.addEventListener('visibilitychange', refreshComingImage, {signal: ctx.signal});
   const displayName = me?.name?.trim() || me?.displayName?.trim() || userDisplayName?.trim();
   main.append(
     el('section', {class: 'home-greeting'}, el('h1', {}, `Hello, ${displayName || 'learner'}`)),
-    discovery,
+    discovery, comingNotice,
     el('section', {class: 'section'},
       el('div', {class: 'section-heading'}, el('h2', {}, 'Quick Access')),
       el('div', {class: 'shortcut-grid'},
@@ -188,11 +225,13 @@ export function showDashboard(main, ctx, me, userDisplayName) {
   loadInto(courses, ctx, async () => {
     const rows = (await api('/courses', {ctx})).filter(course => !course.expired);
     if (!ctx.current()) return;
-    discovery.replaceChildren(...courseDiscovery(rows, me, ctx.user?.uid));
+    discoveryRows = rows;
+    renderDiscovery();
     const selected = me?.purchases?.length ? rows.filter(course => owns(me, course.id)) : rows.slice(0, 3);
     courses.replaceChildren(...(selected.length ? selected.map(courseCardWithProfile(me, ctx)) :
       [el('p', {class: 'empty'}, me ? 'No purchased missions yet. Explore the catalog to begin.' : 'Explore available missions and sign in when you are ready.')]));
   });
+  refreshComingImage();
 }
 
 const courseCardWithProfile = (me, ctx, myCourse = false) => (course, index) => courseCard(course, index, me, ctx, myCourse);
@@ -211,7 +250,7 @@ export function showMyCourses(main, ctx, me, action) {
   const list = el('div', {class: 'grid my-course-list'});
   main.append(list);
   loadInto(list, ctx, async () => {
-    const rows = await api('/courses', {ctx});
+    const rows = await api('/my-courses', {ctx, auth: true});
     const purchased = rows.filter(course => !course.expired && owns(me, course.id));
     list.replaceChildren(...(purchased.length ? purchased.map(courseCardWithProfile(me, ctx, true)) :
       [el('div', {class: 'empty-library'}, el('h2', {}, 'Your First Mission Is Waiting'),
@@ -407,8 +446,24 @@ function folderTree(folders, items, renderItems) {
     ...renderChildren(''));
 }
 
-function materialFolderBrowser(folders, items, renderItems, {removeBreadcrumbs = false, restore, parentPage} = {}) {
-  if (!folders?.length) return renderItems(items, {removeBreadcrumbs, restore, parentPage});
+export function folderAncestors(folders, folderId) {
+  const byId = new Map(folders.map(folder => [folder.id, folder]));
+  const path = [];
+  const seen = new Set();
+  let folder = byId.get(folderId);
+  while (folder && !seen.has(folder.id)) {
+    seen.add(folder.id);
+    path.unshift(folder);
+    folder = byId.get(folder.parentId);
+  }
+  return path;
+}
+
+export function materialFolderBrowser(folders, items, renderItems, {
+  removeBreadcrumbs = false, restore, parentPage, rootLabel = 'All folders',
+  breadcrumbPrefix = [], groupBySubject = true, onNavigate,
+} = {}) {
+  if (!folders?.length && !breadcrumbPrefix.length) return renderItems(items, {removeBreadcrumbs, restore, parentPage});
   let initialRestore = restore;
 
   const foldersById = new Map(folders.map(folder => [folder.id, folder]));
@@ -434,7 +489,7 @@ function materialFolderBrowser(folders, items, renderItems, {removeBreadcrumbs =
   };
   const promotedItems = new Map();
   const promotedRootItems = new Set();
-  for (const item of itemGroups.get('') || []) {
+  for (const item of groupBySubject ? itemGroups.get('') || [] : []) {
     const folder = (children.get('') || []).find(candidate =>
       itemsInFolderTree(candidate.id).some(nested => nested.subject === item.subject));
     if (!folder) continue;
@@ -445,24 +500,14 @@ function materialFolderBrowser(folders, items, renderItems, {removeBreadcrumbs =
 
   const browser = el('div', {class: 'course-folder-browser'});
 
-  function folderPath(folderId) {
-    const path = [];
-    const seen = new Set();
-    let folder = foldersById.get(folderId);
-    while (folder && !seen.has(folder.id)) {
-      seen.add(folder.id);
-      path.unshift(folder);
-      folder = foldersById.get(folder.parentId);
-    }
-    return path;
-  }
-
   function showFolder(folderId, focusHeading = false) {
-    const path = folderPath(folderId);
+    const path = folderAncestors(folders, folderId);
     let breadcrumbs = null;
     if (!removeBreadcrumbs) {
       breadcrumbs = el('nav', {class: 'course-folder-breadcrumbs', 'aria-label': 'Folder path'});
-      const rootCrumb = button('All folders', 'course-folder-crumb');
+      for (const crumb of breadcrumbPrefix) breadcrumbs.append(crumb,
+        el('span', {class: 'course-folder-chevron', 'aria-hidden': 'true'}, '›'));
+      const rootCrumb = button(rootLabel, 'course-folder-crumb');
       rootCrumb.setAttribute('aria-current', folderId ? 'false' : 'page');
       rootCrumb.disabled = !folderId;
       rootCrumb.addEventListener('click', () => showFolder('', true));
@@ -494,8 +539,9 @@ function materialFolderBrowser(folders, items, renderItems, {removeBreadcrumbs =
     if (subfolders.length) {
       const entries = el('div', {class: 'course-folder-entries'});
       for (const folder of subfolders) {
-        const subjectCount = new Set((itemGroups.get(folder.id) || []).map(item => item.subject)).size;
-        entries.append(materialFolderEntry(folder.name, (children.get(folder.id) || []).length + subjectCount,
+        const directItems = itemGroups.get(folder.id) || [];
+        const itemCount = groupBySubject ? new Set(directItems.map(item => item.subject)).size : directItems.length;
+        entries.append(materialFolderEntry(folder.name, (children.get(folder.id) || []).length + itemCount,
           () => showFolder(folder.id, true)));
       }
       folderSection = removeBreadcrumbs ? entries :
@@ -516,7 +562,7 @@ function materialFolderBrowser(folders, items, renderItems, {removeBreadcrumbs =
       const renderedItems = renderItems(contents, folderNavigation);
       sections.push(removeBreadcrumbs ? renderedItems :
         el('section', {class: 'course-folder-section'},
-          el('h4', {}, folderId ? 'Materials in this folder' : 'Materials in course root'),
+          el('h4', {}, folderId ? 'Materials in this folder' : groupBySubject ? 'Materials in course root' : 'PDF files'),
           renderedItems));
     } else if (!subfolders.length) {
       sections.push(el('p', {class: 'course-folder-empty'}, 'No study materials in this folder yet.'));
@@ -525,6 +571,7 @@ function materialFolderBrowser(folders, items, renderItems, {removeBreadcrumbs =
     const header = removeBreadcrumbs ? null :
       el('div', {class: 'course-folder-header'}, breadcrumbs, title);
     browser.replaceChildren(...(header ? [header] : []), ...(backButton ? [backButton] : []), ...sections);
+    onNavigate?.(folderId, path);
     if (focusHeading) {
       (browser.querySelector('.course-folder-heading') || browser.querySelector('.course-folder-entry'))?.focus();
     }
@@ -569,7 +616,10 @@ export function showContentLibrary(main, ctx, me, kind, action) {
     return;
   }
   loadInto(content, ctx, async () => {
-    const rows = (await api('/courses', {ctx})).filter(course => !course.expired);
+    const [publicRows, purchasedRows] = await Promise.all([api('/courses', {ctx}),
+      ctx.user ? api('/my-courses', {ctx, auth: true}) : []]);
+    const rows = [...new Map([...publicRows, ...purchasedRows].map(course => [course.id, course])).values()]
+      .filter(course => !course.expired);
     const selected = kind === 'materials' ? rows.filter(course => owns(me, course.id) && !course.expired) : rows;
     if (!selected.length) {
       content.replaceChildren(el('div', {class: 'empty-library'}, el('h2', {}, config.empty),
@@ -709,12 +759,7 @@ function questionPaperButton(ctx, test) {
   control.prepend(icon('download', 'line-icon'));
   const feedback = status();
   control.addEventListener('click', () => run(control, feedback, async () => {
-    const blob = await api(`/tests/${idPart(test.id)}/question-paper.pdf`, {ctx, auth: true, blob: true});
-    const url = URL.createObjectURL(blob);
-    const anchor = el('a', {href: url, download: `${test.title.replace(/[^\w .-]+/g, '_')}-question-paper.pdf`});
-    document.body.append(anchor); anchor.click(); anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    say(feedback, 'Question paper downloaded.');
+    say(feedback, downloadMessage(await downloadQuestionPaper(ctx, test)));
   }, 'Preparing question paper…'));
   return el('span', {class: 'test-download-action'}, control, feedback);
 }
@@ -837,7 +882,7 @@ export function showCourse(main, ctx, session, action) {
   selectTab(owned ? 'content' : 'overview');
 
   loadInto(access, ctx, async () => {
-    const courses = await api('/courses', {ctx});
+    const courses = await api(owned ? '/my-courses' : '/courses', {ctx, auth: owned});
     const course = courses.find(item => String(item.id) === id && !item.expired);
     if (!course) {
       access.replaceChildren(el('p', {class: 'empty'}, 'This course is no longer listed in the catalog.'));
@@ -892,7 +937,7 @@ export function showCourse(main, ctx, session, action) {
         link('Explore Active Courses', '#catalog', 'button secondary'));
     } else if (owned || admin) {
       access.className = 'section';
-      showMaterials(access, testAccess, ctx, path, id, action.query);
+      showMaterials(access, testAccess, ctx, path, id, action.query, course.title);
       if (owned) {
         content.append(reviewPanel);
         showReviewForm();
@@ -980,18 +1025,13 @@ export function showCourse(main, ctx, session, action) {
   }
 }
 
-function showMaterials(access, testAccess, ctx, path, id, query) {
+function showMaterials(access, testAccess, ctx, path, id, query, title) {
   loadInto(access, ctx, async () => {
     const {tests, books, videos = [], folders = [], messages} = await api(path, {ctx, auth: true});
     const receipt = button('Download Purchase Receipt', 'secondary');
     const receiptFeedback = status();
     receipt.addEventListener('click', () => run(receipt, receiptFeedback, async () => {
-      const blob = await api(`${path}/receipt.pdf`, {ctx, auth: true, blob: true});
-      const url = URL.createObjectURL(blob);
-      const anchor = el('a', {href: url, download: 'Mission-Selection-course-receipt.pdf'});
-      document.body.append(anchor); anchor.click(); anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      say(receiptFeedback, 'Receipt downloaded.');
+      say(receiptFeedback, downloadMessage(await savePdfDownload(ctx, `${path}/receipt.pdf`, `${title} - Purchase Receipt`)));
     }, 'Preparing receipt…'));
     const discussion = courseDiscussion(ctx, path, messages);
     const testFolders = folders.filter(folder => folder.kind === 'tests');
@@ -1073,11 +1113,7 @@ export function showCourseDiscussion(main, ctx, id) {
   const content = el('div', {class: 'course-discussion-page'});
   main.append(content);
   loadInto(content, ctx, async () => {
-    const [courses, materials] = await Promise.all([
-      api('/courses', {ctx}), api(path, {ctx, auth: true}),
-    ]);
-    const course = courses.find(item => String(item.id) === String(id));
-    if (!course) throw new Error('This course is no longer available.');
+    const materials = await api(path, {ctx, auth: true});
     content.replaceChildren(
       el('header', {class: 'course-discussion-header'},
         el('h1', {}, 'Course discussion'),

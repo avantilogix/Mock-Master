@@ -11,6 +11,7 @@ import {showDownloads, showReferrals, showSaved, showTimetable, socialFooter} fr
 import {showCourseGroups, showShareRate, showVideos} from './engagement.js?v=page-navigation-v1';
 import {showEbook, showEbookDemo, showEbookStore} from './ebooks.js?v=page-navigation-v1';
 import {examPreferenceField, normalizeExamPreferences} from './exam-preferences.js';
+import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {changePasswordForPhoneUser} from './password-verification.js';
 import {checkConnection, isConnected} from './connection.js';
 import {backLink, bindForm, button, el, field, heading, icon, iconAction, idPart, link, loadInto, panel, run, say, setBackHandler, status, textValue} from './ui.js?v=merge-resolved-v1';
@@ -339,10 +340,11 @@ function showProfile(ctx) {
   }
   const input = el('input', {required: '', autocomplete: 'name', maxlength: '100'});
   input.value = session.me.name || '';
+  const email = el('input', {type: 'email', autocomplete: 'email', maxlength: '254', value: session.me.email || ''});
   const exams = examPreferenceField(session.me.examPreferences || session.me.examPreference);
   const save = button('Save Profile', null, 'submit');
   const cancel = button('Cancel', 'secondary');
-  const form = el('form', {}, field('Display Name', input), field('Target Exams', exams.node,
+  const form = el('form', {}, field('Display Name', input), field('Email (optional)', email), field('Target Exams', exams.node,
     'Choose one or multiple exams to personalize your preparation.'),
     el('div', {class: 'actions'}, save, cancel), feedback);
   const showSavedName = () => {
@@ -368,6 +370,7 @@ function showProfile(ctx) {
   };
   cancel.addEventListener('click', () => {
     input.value = session.me.name || '';
+    email.value = session.me.email || '';
     exams.set(session.me.examPreferences || session.me.examPreference);
     accountEditor.hidden = true;
     accountSummary.querySelector('.icon-button')?.removeAttribute('hidden');
@@ -377,8 +380,9 @@ function showProfile(ctx) {
     const selectedExams = exams.value();
     if (!selectedExams.length) throw new Error('Choose at least one target exam.');
     const result = await api('/me', {ctx, auth: true, method: 'PUT',
-      json: {name, examPreferences: selectedExams}});
+      json: {name, email: email.value.trim(), examPreferences: selectedExams}});
     session.me.name = typeof result?.name === 'string' ? result.name : name;
+    session.me.email = result.email;
     session.me.examPreferences = Array.isArray(result?.examPreferences) ? result.examPreferences : selectedExams;
     localStorage.setItem('missionExams', JSON.stringify(session.me.examPreferences));
     localStorage.removeItem('missionExam');
@@ -476,12 +480,8 @@ function receiptList(ctx) {
       const feedback = status();
       const download = button('Download Receipt', 'secondary');
       download.addEventListener('click', () => run(download, feedback, async () => {
-        const blob = await api(`/courses/${idPart(receipt.course)}/receipt.pdf`, {ctx, auth: true, blob: true});
-        const url = URL.createObjectURL(blob);
-        const anchor = el('a', {href: url, download: `${receipt.title}-receipt.pdf`});
-        document.body.append(anchor); anchor.click(); anchor.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        say(feedback, 'Receipt downloaded.');
+        say(feedback, downloadMessage(await savePdfDownload(ctx, `/courses/${idPart(receipt.course)}/receipt.pdf`,
+          `${receipt.title} - Purchase Receipt`)));
       }, 'Preparing receipt…'));
       return el('article', {class: 'receipt-row'},
         el('div', {}, el('strong', {}, receipt.title),
@@ -591,7 +591,12 @@ function render(focus = false) {
   const ctx = {
     user: current?.user, signal: view.signal, publishingMedia: firebase?.publishingMedia,
     guardExamNavigation,
-    current: () => !ctx.signal.aborted && session === current && (!current || current.current())
+    current: () => !ctx.signal.aborted && session === current && (!current || current.current()),
+    replaceHash: hash => {
+      if (!ctx.current()) return;
+      history.replaceState(history.state, '', hash);
+      activeHash = location.hash;
+    },
   };
   main.replaceChildren();
   main.dataset.page = parsed.page;
@@ -623,7 +628,7 @@ function render(focus = false) {
     case 'my-courses': showMyCourses(main, ctx, current?.me, {signInLink}); break;
     case 'test-series':
     case 'materials': showContentLibrary(main, ctx, current?.me, parsed.page, {signInLink, query: parsed.query}); break;
-    case 'free-materials': showFreeMaterials(main, ctx, {signInLink}); break;
+    case 'free-materials': showFreeMaterials(main, ctx, {signInLink, query: parsed.query}); break;
     case 'free-material': if (current) showFreeMaterial(main, ctx, courseId); else needSignIn(); break;
     case 'free-tests': showFreeTests(main, ctx, {signInLink}); break;
     case 'book-store': showEbookStore(main, ctx, {signInLink}); break;

@@ -1,4 +1,6 @@
 import {api} from './services.js';
+import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
+import {visibilitySelect} from './visibility.js';
 import {contentKinds, uploadCurrentAffairsMedia} from './reports.js?v=refresh-icons-v3';
 import {coverGallery, coverPicker} from './publishing-media.js';
 import {maxVideoBytes, uploadChapterVideo, videoAccept, videoType} from './chapter-upload.js';
@@ -42,6 +44,7 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
     courses: {
       label: 'Courses', noun: 'course', empty: 'No courses created yet. Use Create a Course above.',
       details: item => [rupees(item.price), plural(item.tests, 'test'), plural(item.materials, 'study item'),
+        item.isVisible === false ? 'HIDE' : 'SHOW',
         plural(item.enrollments, 'enrolment'), item.downloadsEnabled ? 'Downloads enabled' : 'View only',
         ...(item.expiresOn ? [`Expiry: ${formatDate(item.expiresOn, false)} (IST)`] : [])],
       text: item => item.description,
@@ -50,12 +53,14 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
         const description = area(item.description, 2000);
         const amount = price(item.price);
         const downloads = el('input', {type: 'checkbox'});
+        const visibility = visibilitySelect(item.isVisible);
         downloads.checked = Boolean(item.downloadsEnabled);
         return {
           fields: [field('Course Title', title), field('Description', description), field('Price (₹)', amount, priceHint),
+            field('Course Visibility', visibility),
             el('label', {class: 'choice'}, downloads, 'Allow students to download course PDFs and chapter videos')],
           values: () => ({title: textValue(title, 'Title'), description: textValue(description, 'Description'),
-            price: toPaise(amount), downloadsEnabled: downloads.checked}),
+            price: toPaise(amount), isVisible: visibility.value === 'show', downloadsEnabled: downloads.checked}),
         };
       },
       remove: () => ({question: 'Remove this course from students? Access will end, but its content, enrolments and payment records will be retained.'}),
@@ -64,6 +69,7 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
       label: 'Tests', noun: 'test', course: true, empty: 'No tests published yet.',
       details: item => [
         item.live ? 'Live test' : 'Mock test',
+        item.isVisible === false ? 'HIDE' : 'SHOW',
         ...[...item.questions.reduce((counts, question) => {
           const section = question.section || 'General';
           counts.set(section, (counts.get(section) || 0) + 1);
@@ -73,6 +79,7 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
       ],
       edit(item) {
         const title = input(item.title, 120);
+        const visibility = visibilitySelect(item.isVisible);
         const course = el('select', {required: ''},
           ...(item.course === 'public-free-tests' ? [el('option', {value: 'public-free-tests'}, 'Free Test Series')] : []),
           ...(item.resourceId ? [el('option', {value: 'public-current-affairs'}, 'Current Affairs')] : []),
@@ -119,7 +126,7 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
           fields: [item.course === 'public-free-tests' ? null : field('Course', course), field('Test Title', title),
             field('Test Type', testType,
               'Mock tests allow unlimited attempts. Live tests use a scheduled window and attempt limit.'),
-            liveFields,
+            field('Test Visibility', visibility), liveFields,
             field('Duration (minutes)', duration), field('Marks Per Correct Answer', marks),
             field('Negative Mark Per Wrong Answer', negative),
             subjectManager.node,
@@ -127,7 +134,7 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
             'Each question needs a prompt, at least two options, and a zero-based answer.'),
           el('label', {class: 'choice'}, download,
             'Enable Question Paper Download after first completed attempt')],
-          values: () => ({course: course.value, title: textValue(title, 'Test title'),
+          values: () => ({course: course.value, title: textValue(title, 'Test title'), isVisible: visibility.value === 'show',
             questions: questionData(questions.value), durationMinutes: duration.valueAsNumber,
             marksPerQuestion: marks.valueAsNumber, negativeMark: negative.valueAsNumber,
             live: testType.value === 'live',
@@ -502,17 +509,21 @@ export function publishedManager({ctx, onChange, ...helpers}) {
         say(rowFeedback, '');
       }, 'Loading results…'));
       pdf.addEventListener('click', () => run(pdf, rowFeedback, async () => {
-        const token = await ctx.user.getIdToken();
-        const response = await fetch(`/api/admin/tests/${idPart(item.id)}/results.pdf`,
-          {headers: {Authorization: ['Bearer', token].join(' ')}});
-        if (!response.ok) throw new Error(`Could not export results (${response.status}).`);
-        const url = URL.createObjectURL(await response.blob());
-        const anchor = el('a', {href: url, download: `${item.title}-results.pdf`});
-        document.body.append(anchor); anchor.click(); anchor.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        say(rowFeedback, 'Result PDF downloaded.');
+        say(rowFeedback, downloadMessage(await savePdfDownload(ctx, `/admin/tests/${idPart(item.id)}/results.pdf`,
+          `${item.title} - Student Results`)));
       }, 'Preparing PDF…'));
       article.querySelector('.manage-actions').append(results, pdf);
+    }
+    if (key === 'courses' || isTest) {
+      const visible = item.isVisible !== false;
+      const toggle = button(visible ? 'HIDE' : 'SHOW', 'secondary');
+      toggle.setAttribute('aria-label', `${visible ? 'Hide' : 'Show'} ${item.title}`);
+      toggle.addEventListener('click', () => run(toggle, rowFeedback, async () => {
+        await api(`/admin/published/${key === 'courses' ? 'courses' : 'tests'}/${idPart(item.id)}/visibility`,
+          {ctx, auth: true, method: 'PATCH', json: {isVisible: !visible}});
+        await reload();
+      }, 'Updating visibility…'));
+      article.querySelector('.manage-actions').append(toggle);
     }
     edit.addEventListener('click', () => {
       openEditor = openEditor === item.id ? null : item.id;

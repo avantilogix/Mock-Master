@@ -1,6 +1,7 @@
 import { fail, validateQuestions } from './documents.js';
 import { expiryInput } from './publishing-media.js';
 import { chapterInput } from './workspace.js';
+import {visibilityInput} from './visibility.js';
 
 function istIso(value, label) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) {
@@ -28,6 +29,7 @@ export function registerPublishedRoutes(api, { db, bucket, value, text, byNewest
       }
       return { title: text(body.title, 'Title', 120), description: text(body.description, 'Description', 2000),
         price: price(body.price), downloadsEnabled: body.downloadsEnabled === true,
+        ...(body.isVisible !== undefined ? {isVisible: visibilityInput(body.isVisible)} : {}),
         ...(body.expiresOn !== undefined ? { expiresOn: expiryInput(body.expiresOn) } : {}) };
     },
     tests: body => {
@@ -39,6 +41,7 @@ export function registerPublishedRoutes(api, { db, bucket, value, text, byNewest
         fail(422, 'Enter valid duration and marking values.');
       }
       return { title: text(body.title, 'Title', 120), questions: validateQuestions(body.questions),
+        ...(body.isVisible !== undefined ? {isVisible: visibilityInput(body.isVisible)} : {}),
         ...(body.course ? {course: text(body.course, 'Course', 128)} : {}),
         marksPerQuestion: body.marksPerQuestion, negativeMark: body.negativeMark,
         questionPaperDownload: body.questionPaperDownload,

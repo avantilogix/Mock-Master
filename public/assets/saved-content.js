@@ -111,7 +111,13 @@ async function validateAccess(ctx, item) {
     if (!resource.downloadsEnabled || !media || (type === 'affairs-pdf' && media.pages !== item.parts)) {
       throw new Error('This resource is no longer available for download.');
     }
-  } else if (type === 'test-pdf' || type === 'test-result-pdf') {
+  } else if (type === 'free-material') {
+    const material = await api(`/free-materials/${encodeURIComponent(id)}`, {ctx, auth: true});
+    if (!material.downloadsEnabled) throw new Error('Downloads are no longer enabled for this PDF.');
+    if (material.pages !== item.parts || material.updatedAt !== item.updatedAt) {
+      throw new Error('This PDF has changed. Remove the saved copy and save it again.');
+    }
+  } else if (type === 'test-pdf' || type === 'test-result-pdf' || type === 'document-pdf') {
     await api(item.validatePath, {ctx, auth: true, blob: true});
   } else throw new Error('This download is unavailable.');
 }
@@ -122,13 +128,53 @@ export async function savedPart(item, page) {
   return entry.blob;
 }
 
+export async function downloadQuestionPaper(ctx, test) {
+  const path = `/tests/${encodeURIComponent(test.id)}/question-paper.pdf`;
+  const item = {type: 'test-pdf', id: `paper-${test.id}`, title: `${test.title} - Question Paper`,
+    parts: 1, downloadPath: path, validatePath: path};
+  return saveDownload(ctx, item);
+}
+
+export const downloadMessage = saved => saved ?
+  'Saved in Downloads → Saved on this device. Tap the eye icon to open it.' :
+  'Already saved in Downloads → Saved on this device. Tap the eye icon to open it.';
+
+export async function saveDownload(ctx, item, onProgress) {
+  if (!ctx.user?.uid) throw new Error('Sign in before saving content.');
+  const existing = (await savedItems(ctx.user.uid)).find(saved => saved.type === item.type && saved.id === item.id);
+  if (existing) {
+    if (existing.incomplete) throw new Error('This download is incomplete. Remove it from Downloads and try again.');
+    if (item.updatedAt && item.updatedAt !== existing.updatedAt) {
+      await validateAccess(ctx, {...item, parts: item.pages || 1});
+      await removeSaved(ctx.user.uid, existing.type, existing.id);
+      await saveContent(ctx, item, onProgress);
+      return true;
+    }
+    await validateAccess(ctx, existing);
+    for (let page = 1; page <= existing.parts; page++) await savedPart(existing, page);
+    return false;
+  }
+  await saveContent(ctx, item, onProgress);
+  return true;
+}
+
+export function saveResultDownload(ctx, attemptId, title) {
+  const path = `/attempts/${encodeURIComponent(attemptId)}/result.pdf`;
+  return saveDownload(ctx, {type: 'test-result-pdf', id: `result-${attemptId}`, title: `${title} - Result`,
+    downloadPath: path, validatePath: path});
+}
+
+export function savePdfDownload(ctx, path, title) {
+  return saveDownload(ctx, {type: 'document-pdf', id: path, title, downloadPath: path, validatePath: path});
+}
+
 export function saveControl(ctx, item) {
   const control = iconAction(button('', 'secondary icon-button'), 'download', 'Save to Downloads');
   const feedback = status();
   control.addEventListener('click', () => run(control, feedback, async () => {
-    await saveContent(ctx, item, (page, total) => say(feedback,
+    const saved = await saveDownload(ctx, item, (page, total) => say(feedback,
       item.pages ? `Saving page ${page} of ${total}…` : 'Saving video…'));
-    say(feedback, 'Saved inside the app. Open it from Downloads.');
-  }, 'Preparing download…'));
+    say(feedback, downloadMessage(saved));
+  }, 'Saving to this device…'));
   return el('div', {class: 'saved-content-action download-icon-action'}, control, feedback);
 }

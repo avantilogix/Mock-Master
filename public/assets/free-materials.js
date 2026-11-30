@@ -1,23 +1,24 @@
 import {api} from './services.js';
 import {pdfReader} from './ebooks.js?v=pdf-reader-minimal-v2';
-import {backLink, bindForm, button, confirmDelete, el, empty, expandableSummary, field, heading, icon, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
+import {folderAncestors, materialFolderBrowser} from './course.js?v=home-course-discovery-v3';
+import {downloadMessage, saveDownload} from './saved-content.js?v=merge-resolved-v1';
+import {backLink, bindForm, button, confirmDelete, el, expandableSummary, field, heading, icon, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
 
 async function download(ctx, item) {
-  const blob = await api(`/free-materials/${idPart(item.id)}/download`, {ctx, auth: true, blob: true});
-  const url = URL.createObjectURL(blob);
-  const anchor = el('a', {href: url, download: `${item.title.replace(/[^\w .-]+/g, '_')}.pdf`});
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return saveDownload(ctx, {type: 'free-material', id: item.id, title: item.title, pages: item.pages,
+    updatedAt: item.updatedAt, pagePath: `/free-materials/${idPart(item.id)}/pages`});
 }
 
 function downloadButton(ctx, item, feedback) {
   const control = button('Download', 'secondary');
   control.prepend(icon('download', 'line-icon'));
-  control.addEventListener('click', () => run(control, feedback, () => download(ctx, item), 'Downloading…'));
+  control.addEventListener('click', () => run(control, feedback, async () => {
+    say(feedback, downloadMessage(await download(ctx, item)));
+  }, 'Saving to this device…'));
   return control;
 }
+
+const folderHash = id => id ? `#free-materials?${new URLSearchParams({folder: id})}` : '#free-materials';
 
 export function showFreeMaterials(main, ctx, action) {
   main.append(...heading('Free study material', 'Explore free PDFs and read them without purchasing a course.'));
@@ -25,27 +26,54 @@ export function showFreeMaterials(main, ctx, action) {
     main.append(action.signInLink());
     return;
   }
-  const content = el('div', {class: 'grid free-material-grid'});
+  const content = el('div', {class: 'free-material-browser'});
+  let activeFolder = action.query?.get('folder') || '';
+  let loading = false;
   main.append(content);
-  loadInto(content, ctx, async () => {
-    const items = await api('/free-materials', {ctx, auth: true});
-    content.replaceChildren(...(items.length ? items.map(item => {
-      const feedback = status();
-      return el('article', {class: 'panel card free-material-card'}, el('div', {class: 'card-body'},
-        icon('files', 'line-icon'),
-        expandableSummary(ctx, item.title, el('h2', {}, item.title)),
-        el('p', {class: 'muted free-material-pages'}, `${item.pages} pages`),
-        el('div', {class: 'actions'}, link('View PDF', `#free-material/${idPart(item.id)}`, 'button'),
-          item.downloadsEnabled ? downloadButton(ctx, item, feedback) : null), feedback));
-    }) : [empty('No free study material is available yet.')]));
-  });
+  const refresh = () => {
+    if (loading || !ctx.current()) return;
+    loadInto(content, ctx, async () => {
+      loading = true;
+      try {
+        const {folders, items} = await api('/free-materials/workspace', {ctx, auth: true});
+        content.replaceChildren(materialFolderBrowser(folders, items, group =>
+          el('div', {class: 'grid free-material-grid'}, group.map(item => {
+            const feedback = status();
+            return el('article', {class: 'panel card free-material-card'}, el('div', {class: 'card-body'},
+              icon('file', 'line-icon'),
+              expandableSummary(ctx, item.title, el('h2', {}, item.title)),
+              el('p', {class: 'muted free-material-pages'}, `${item.pages} pages`),
+              el('div', {class: 'actions'}, link('View PDF', `#free-material/${idPart(item.id)}`, 'button'),
+                item.downloadsEnabled ? downloadButton(ctx, item, feedback) : null), feedback));
+          })), {
+            rootLabel: 'Free Study Material', breadcrumbPrefix: [link('Home', '#home', 'course-folder-crumb')],
+            groupBySubject: false, restore: {folder: activeFolder},
+            onNavigate: (folderId, path) => {
+              activeFolder = folderId;
+              ctx.replaceHash(folderHash(folderId));
+              const back = main.querySelector('.page-back');
+              back?.setAttribute('href', folderId ? folderHash(path.at(-2)?.id) : '#home');
+            },
+          }));
+      } finally {
+        loading = false;
+      }
+    });
+  };
+  refresh();
+  window.addEventListener('focus', refresh, {signal: ctx.signal});
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh();
+  }, {signal: ctx.signal});
 }
 
 export function showFreeMaterial(main, ctx, id) {
   const content = el('div');
-  main.append(backLink('Back to Free study material', '#free-materials'), content);
+  const back = backLink('Back to Free study material', '#free-materials');
+  main.append(back, content);
   loadInto(content, ctx, async () => {
     const item = await api(`/free-materials/${idPart(id)}`, {ctx, auth: true});
+    back.setAttribute('href', folderHash(item.folderId));
     const feedback = status();
     content.replaceChildren(...heading(item.title), item.downloadsEnabled ? downloadButton(ctx, item, feedback) : null, feedback);
     pdfReader(content, ctx, {title: item.title, pages: item.pages,
@@ -57,6 +85,22 @@ export function freeMaterialsAdmin(ctx) {
   const list = el('div', {class: 'manage-list'});
   const feedback = status();
   const content = el('div', {}, list, feedback);
+  let folders = [];
+  let activeFolder = '';
+  let uploadFolder;
+  const destinations = (selected, excluded = null) => {
+    const options = [el('option', {value: ''}, 'Free Study Material (root)')];
+    for (const folder of [...folders].sort((a, b) =>
+      folderAncestors(folders, a.id).map(item => item.name).join(' / ')
+        .localeCompare(folderAncestors(folders, b.id).map(item => item.name).join(' / ')))) {
+      const path = folderAncestors(folders, folder.id);
+      if (path.some(item => item.id === excluded)) continue;
+      options.push(el('option', {value: folder.id}, path.map(item => item.name).join(' / ')));
+    }
+    const control = el('select', {}, options);
+    control.value = selected || '';
+    return control;
+  };
   const pdfInput = required => rule(el('input', {type: 'file', accept: '.pdf,application/pdf', ...(required ? {required: ''} : {})}),
     (_, control) => {
       const file = control.files[0];
@@ -68,22 +112,29 @@ export function freeMaterialsAdmin(ctx) {
     const pdf = pdfInput(!item);
     const downloads = el('input', {type: 'checkbox', role: 'switch'});
     downloads.checked = Boolean(item?.downloadsEnabled);
+    const permission = el('span', {class: 'badge'}, downloads.checked ? 'Yes' : 'No');
+    downloads.addEventListener('change', () => { permission.textContent = downloads.checked ? 'Yes' : 'No'; });
+    const folder = destinations(item ? item.folderId : activeFolder);
+    if (!item) uploadFolder = folder;
     const save = button(item ? 'Save Changes' : 'Publish Material', null, 'submit');
     const result = status();
-    const form = el('form', {class: 'manage-editor'}, field('Title', title), field(item ? 'Replace PDF (optional)' : 'Choose File', pdf),
-      el('label', {class: 'choice'}, downloads, 'Allow PDF download'), save, result);
+    const form = el('form', {class: 'manage-editor'}, field('Title', title), field('Folder', folder),
+      field(item ? 'Replace PDF (optional)' : 'Choose File', pdf),
+      el('label', {class: 'choice'}, downloads, 'Allow PDF download', permission), save, result);
     bindForm(form, save, result, async () => {
       const name = textValue(title, 'Title');
       const path = `/admin/free-materials${item ? `/${idPart(item.id)}` : ''}`;
       const file = pdf.files[0];
       const method = item ? 'PUT' : 'POST';
       if (file) {
-        const query = new URLSearchParams({title: name, downloadsEnabled: String(downloads.checked)});
+        const query = new URLSearchParams({title: name, downloadsEnabled: String(downloads.checked), folderId: folder.value});
         await api(`${path}?${query}`, {ctx, auth: true, method, binary: file});
       } else {
-        await api(path, {ctx, auth: true, method, json: {title: name, downloadsEnabled: downloads.checked}});
+        await api(path, {ctx, auth: true, method,
+          json: {title: name, downloadsEnabled: downloads.checked, folderId: folder.value || null}});
       }
       form.reset();
+      permission.textContent = downloads.checked ? 'Yes' : 'No';
       if (item) form.remove();
       say(feedback, item ? 'Material updated.' : 'Material published.');
       await reload();
@@ -91,25 +142,82 @@ export function freeMaterialsAdmin(ctx) {
     return form;
   };
   const reload = async () => {
-    const items = await api('/free-materials', {ctx, auth: true});
-    list.replaceChildren(...(items.length ? items.map(item => {
-      const rowFeedback = status();
-      const edit = button('Edit', 'secondary');
-      const row = el('article', {class: 'manage-item'},
-        el('h3', {}, item.title), el('p', {class: 'muted'},
-          `${item.pages} pages · ${item.downloadsEnabled ? 'Downloads on' : 'View only'}`),
-        el('div', {class: 'actions'}, edit, confirmDelete(rowFeedback, async () => {
-          await api(`/admin/free-materials/${idPart(item.id)}`, {ctx, auth: true, method: 'DELETE'});
-          await reload();
-          say(feedback, 'Material deleted.');
-        }, {question: 'Delete this free study material?'})), rowFeedback);
-      edit.addEventListener('click', () => {
-        const existing = row.querySelector('form');
-        if (existing) existing.remove();
-        else row.append(editor(item));
+    const workspace = await api('/free-materials/workspace', {ctx, auth: true});
+    folders = workspace.folders;
+    const name = el('input', {required: '', maxlength: '120'});
+    const parent = destinations(activeFolder);
+    const create = button('Create Folder', null, 'submit');
+    const createStatus = status();
+    const createForm = el('form', {class: 'folder-create-form'},
+      field('New Folder Name', name), field('Create Inside', parent), create, createStatus);
+    bindForm(createForm, create, createStatus, async () => {
+      await api('/admin/free-materials/folders', {ctx, auth: true, method: 'POST',
+        json: {kind: 'content', name: textValue(name, 'Folder name'), parentId: parent.value || null}});
+      await reload();
+      say(feedback, 'Folder created.');
+    }, 'Creating folder…');
+    const selectedActions = el('div', {class: 'free-material-folder-actions'});
+    const browser = materialFolderBrowser(folders, workspace.items, items =>
+      el('div', {class: 'manage-list'}, items.map(item => {
+        const rowFeedback = status();
+        const edit = button('Edit', 'secondary');
+        const row = el('article', {class: 'manage-item'},
+          el('h3', {}, item.title), el('p', {class: 'muted'},
+            `${item.pages} pages · ${item.downloadsEnabled ? 'Downloads on' : 'View only'}`),
+          el('div', {class: 'actions'}, edit, confirmDelete(rowFeedback, async () => {
+            await api(`/admin/free-materials/${idPart(item.id)}`, {ctx, auth: true, method: 'DELETE'});
+            await reload();
+            say(feedback, 'Material deleted.');
+          }, {question: 'Delete this free study material?'})), rowFeedback);
+        edit.addEventListener('click', () => {
+          const existing = row.querySelector('form');
+          if (existing) existing.remove();
+          else row.append(editor(item));
+        });
+        return row;
+      })), {
+        rootLabel: 'Free Study Material', breadcrumbPrefix: [link('Admin', '#admin', 'course-folder-crumb')],
+        groupBySubject: false, restore: {folder: activeFolder},
+        onNavigate: folderId => {
+          activeFolder = folderId;
+          parent.value = folderId;
+          if (uploadFolder) {
+            const options = destinations(folderId);
+            uploadFolder.replaceChildren(...options.children);
+            uploadFolder.value = folderId;
+          }
+          selectedActions.replaceChildren();
+          const selected = folders.find(folder => folder.id === folderId);
+          if (!selected) return;
+          const edit = button('Edit Folder', 'secondary');
+          const result = status();
+          selectedActions.append(el('div', {class: 'actions'}, edit,
+            confirmDelete(result, async () => {
+              const response = await api(`/admin/free-materials/folders/${idPart(selected.id)}`,
+                {ctx, auth: true, method: 'DELETE'});
+              activeFolder = selected.parentId || '';
+              await reload();
+              say(feedback, response.warning || 'Folder and its contents deleted.', Boolean(response.warning));
+            }, {label: 'Delete Folder', question: `Delete "${selected.name}" and all its subfolders and PDFs?`})), result);
+          edit.addEventListener('click', () => {
+            const existing = selectedActions.querySelector('form');
+            if (existing) { existing.remove(); return; }
+            const folderName = el('input', {required: '', maxlength: '120', value: selected.name});
+            const destination = destinations(selected.parentId, selected.id);
+            const save = button('Save Folder', null, 'submit');
+            const form = el('form', {class: 'manage-editor'}, field('Folder Name', folderName),
+              field('Parent Folder', destination), save);
+            bindForm(form, save, result, async () => {
+              await api(`/admin/free-materials/folders/${idPart(selected.id)}`, {ctx, auth: true, method: 'PATCH',
+                json: {name: textValue(folderName, 'Folder name'), parentId: destination.value || null}});
+              await reload();
+              say(feedback, 'Folder updated.');
+            }, 'Saving folder…');
+            selectedActions.append(form);
+          });
+        },
       });
-      return row;
-    }) : [empty('No free study material published yet.')]));
+    list.replaceChildren(panel('Manage Folders', createForm, selectedActions), browser);
   };
   return {list: content, add: panel('Publish Free Study Material', editor()), reload: () =>
     loadInto(list, ctx, reload)};

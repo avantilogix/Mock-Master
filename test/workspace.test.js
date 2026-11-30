@@ -121,22 +121,40 @@ test('legacy SQLite databases migrate and retain workspace data after reopening'
     CREATE TABLE tests (id TEXT PRIMARY KEY, course TEXT NOT NULL REFERENCES courses, title TEXT NOT NULL, questions TEXT NOT NULL) STRICT;
     CREATE TABLE books (id TEXT PRIMARY KEY, course TEXT NOT NULL REFERENCES courses, title TEXT NOT NULL, pages INTEGER NOT NULL, pdf BLOB NOT NULL) STRICT;
     CREATE TABLE chapter_videos (id TEXT PRIMARY KEY, course TEXT NOT NULL REFERENCES courses, title TEXT NOT NULL, subject TEXT NOT NULL, chapter TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL) STRICT;
+    CREATE TABLE course_folders (id TEXT PRIMARY KEY, course TEXT NOT NULL REFERENCES courses,
+      kind TEXT NOT NULL CHECK(kind IN ('content', 'tests')), name TEXT NOT NULL, parent_id TEXT) STRICT;
+    CREATE TABLE free_materials (id TEXT PRIMARY KEY, title TEXT NOT NULL, pages INTEGER NOT NULL,
+      pdf BLOB NOT NULL, downloads_enabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL) STRICT;
     INSERT INTO courses VALUES ('c','Course','Description',100);
     INSERT INTO students VALUES ('s','+919000000001','');
     INSERT INTO orders VALUES ('o','s','c',100,'legacy-paid');
     INSERT INTO tests VALUES ('t','c','Test','[]');
+    INSERT INTO course_folders (rowid,id,course,kind,name,parent_id) VALUES (42,'f','c','tests','Folder',NULL);
+    INSERT INTO free_materials VALUES ('legacy','Existing PDF',1,X'00',0,'2024-01-01T00:00:00.000Z');
   `);
   old.close();
   let db = openDatabase(path);
   assert.equal(db.prepare("SELECT payment_status FROM orders WHERE id='o'").get().payment_status, 'pending');
   db.prepare("UPDATE orders SET payment_status='rejected' WHERE id='o'").run();
   assert.equal(db.prepare("SELECT folder_id FROM tests WHERE id='t'").get().folder_id, null);
-  db.prepare("INSERT INTO course_folders VALUES ('f','c','tests','Folder',NULL)").run();
+  assert.equal(db.prepare("SELECT rowid FROM course_folders WHERE id='f'").get().rowid, 42);
+  assert.equal(db.prepare("SELECT scope FROM course_folders WHERE id='f'").get().scope, 'course');
+  assert.equal(db.prepare("SELECT is_visible FROM courses WHERE id='c'").get().is_visible, 1);
+  assert.equal(db.prepare("SELECT is_visible FROM tests WHERE id='t'").get().is_visible, 1);
+  assert.equal(db.prepare("SELECT folder_id FROM free_materials WHERE id='legacy'").get().folder_id, null);
+  assert.equal(db.prepare("SELECT updated_at FROM free_materials WHERE id='legacy'").get().updated_at, '2024-01-01T00:00:00.000Z');
+  db.prepare(`INSERT INTO course_folders (id,course,scope,kind,name,parent_id,created_at,updated_at)
+    VALUES ('free',NULL,'free-materials','content','Folder',NULL,'2026-01-01','2026-01-01')`).run();
+  db.prepare("UPDATE free_materials SET folder_id='free', downloads_enabled=1 WHERE id='legacy'").run();
   db.prepare("UPDATE tests SET folder_id='f' WHERE id='t'").run();
   db.close();
   db = openDatabase(path);
   assert.equal(db.prepare("SELECT payment_status FROM orders WHERE id='o'").get().payment_status, 'rejected');
   assert.equal(db.prepare("SELECT folder_id FROM tests WHERE id='t'").get().folder_id, 'f');
   assert.equal(db.prepare("SELECT name FROM course_folders WHERE id='f'").get().name, 'Folder');
+  assert.equal(db.prepare("SELECT folder_id FROM free_materials WHERE id='legacy'").get().folder_id, 'free');
+  assert.equal(db.prepare("SELECT downloads_enabled FROM free_materials WHERE id='legacy'").get().downloads_enabled, 1);
+  assert.equal(db.prepare("SELECT course FROM course_folders WHERE id='free'").get().course, null);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   db.close();
 });

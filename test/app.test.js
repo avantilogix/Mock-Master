@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
 import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/database.js';
 import { importQuestions, pageCount, renderDemoPage, renderPage } from '../server/documents.js';
@@ -16,6 +17,67 @@ const importedQuestions = [{...questions[0], questionNumber: '1'}];
 const has = command => {
   try { execFileSync('which', [command]); return true; } catch { return false; }
 };
+
+test('Coming Soon image is admin-only, validated, singleton and persistent without changing courses', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'coming-soon-'));
+  const path = join(directory, 'app.sqlite');
+  const db = openDatabase(path);
+  const users = new Map([
+    ['student', {uid: 'student', phone: '+919000000001'}],
+    ['admin', {uid: 'admin', phone: '+919000000002'}],
+  ]);
+  const server = createApp({db, verifyToken: async token => users.get(token), adminUids: ['admin']})
+    .listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    db.close();
+    rmSync(directory, {recursive: true, force: true});
+  });
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const request = (route, user, method = 'GET', body) => fetch(base + route, {
+    method, headers: {...(user ? {Authorization: `Bearer ${user}`} : {}),
+      ...(body === undefined ? {} : {'Content-Type': Buffer.isBuffer(body) ? 'application/octet-stream' : 'application/json'})},
+    body: Buffer.isBuffer(body) ? body : body === undefined ? undefined : JSON.stringify(body),
+  });
+  const route = '/admin/coming-soon-course';
+  const courses = await (await request('/courses')).json();
+  assert.deepEqual(await (await request('/coming-soon-course')).json(), {image: null});
+  assert.equal((await request(route, null, 'PUT', {image: 'a'.repeat(64)})).status, 401);
+  assert.equal((await request(route, 'student', 'DELETE')).status, 403);
+  assert.equal((await request('/admin/publishing-images', 'student', 'POST', Buffer.from('image'))).status, 403);
+  assert.equal((await request(route, 'admin', 'PUT', {image: 'bad'})).status, 422);
+  assert.equal((await request(route, 'admin', 'PUT', {image: 'a'.repeat(64)})).status, 422);
+  assert.equal((await request('/admin/publishing-images', 'admin', 'POST', Buffer.from('not an image'))).status, 422);
+  assert.equal((await request('/admin/publishing-images', 'admin', 'POST', Buffer.alloc(6 * 1024 * 1024 + 1))).status, 413);
+  const images = [];
+  for (const background of ['#3254a0', '#df6920']) {
+    const bytes = await sharp({create: {width: 640, height: 360, channels: 3, background}}).png().toBuffer();
+    const uploaded = await request('/admin/publishing-images', 'admin', 'POST', bytes);
+    assert.equal(uploaded.status, 201);
+    const {id} = await uploaded.json();
+    images.push(id);
+    assert.equal((await request('/coming-soon-course')).headers.get('cache-control'), 'no-store');
+    assert.equal((await request(route, 'admin', 'PUT', {image: id})).status, 200);
+    assert.deepEqual(await (await request('/coming-soon-course')).json(), {image: id});
+    const persisted = openDatabase(path);
+    try {
+      assert.equal(persisted.prepare("SELECT value FROM settings WHERE key='coming-soon-course'").get().value, id);
+      assert.equal(persisted.prepare('SELECT COUNT(*) AS count FROM publishing_images').get().count, images.length);
+    } finally { persisted.close(); }
+    const image = await request(`/publishing-images/${id}`);
+    assert.equal(image.headers.get('content-type'), 'image/webp');
+    assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).width, 640);
+    const repeat = await (await request('/admin/publishing-images', 'admin', 'POST', bytes)).json();
+    assert.equal(repeat.id, id);
+  }
+  assert.notEqual(images[0], images[1]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM settings WHERE key='coming-soon-course'").get().count, 1);
+  assert.equal((await request(route, 'admin', 'DELETE')).status, 204);
+  assert.equal((await request(route, 'admin', 'DELETE')).status, 204);
+  assert.deepEqual(await (await request('/coming-soon-course')).json(), {image: null});
+  assert.deepEqual(await (await request('/courses')).json(), courses);
+});
 
 function fixturePdf(mediaBox = '0 0 612 792') {
   const contents = `BT /F1 14 Tf 40 700 Td 20 TL ${source.split('\n').map(line => `(${line}) Tj T*`).join('\n')} ET\n`;
@@ -69,6 +131,82 @@ test('free study material enforces admin uploads and download permission', async
   assert.equal((await (await request('/free-materials', 'student')).json())[0].title, 'Updated PDF');
   assert.equal((await request(`/admin/free-materials/${id}`, 'admin', 'DELETE')).status, 204);
   assert.equal((await request(`/free-materials/${id}/download`, 'student')).status, 404);
+});
+
+test('free material folders isolate course content and cascade only their own PDFs', async t => {
+  const db = openDatabase(':memory:');
+  const users = new Map([['admin', {uid: 'a', phone: '+919000000001'}],
+    ['student', {uid: 's', phone: '+919000000002'}]]);
+  const server = createApp({db, verifyToken: async token => users.get(token), adminUids: ['a']}).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(() => { db.close(); resolve(); })));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const request = (path, method = 'GET', body, user = 'admin') => fetch(base + path, {
+    method, headers: {...(user ? {Authorization: `Bearer ${user}`} : {}),
+      ...(body === undefined ? {} : {'Content-Type': Buffer.isBuffer(body) ? 'application/octet-stream' : 'application/json'})},
+    body: Buffer.isBuffer(body) ? body : body === undefined ? undefined : JSON.stringify(body),
+  });
+  const create = async (name, parentId = null) => {
+    const response = await request('/admin/free-materials/folders', 'POST', {kind: 'content', name, parentId});
+    assert.equal(response.status, 201, await response.clone().text());
+    return response.json();
+  };
+  db.prepare("INSERT INTO courses (id,title,description,price) VALUES ('c','Course','Description',100)").run();
+  db.prepare("INSERT INTO course_folders (id,course,kind,name,parent_id) VALUES ('course-folder','c','content','Science',NULL)").run();
+  assert.equal((await request('/free-materials/workspace', 'GET', undefined, null)).status, 401);
+  assert.equal((await request('/admin/free-materials/folders', 'POST', {kind: 'content', name: 'Denied'}, 'student')).status, 403);
+  const root = await create('Science');
+  const chapter = await create('Chapter 1', root.id);
+  const leaf = await create('Biology', chapter.id);
+  assert.ok(root.createdAt);
+  assert.equal(root.updatedAt, root.createdAt);
+  assert.equal((await request('/admin/free-materials/folders', 'POST', {kind: 'content', name: 'Science'})).status, 409);
+  assert.equal((await request('/admin/free-materials/folders', 'POST',
+    {kind: 'content', name: 'Wrong scope', parentId: 'course-folder'})).status, 422);
+  assert.equal((await request(`/admin/free-materials/folders/${root.id}`, 'PATCH', {parentId: leaf.id})).status, 422);
+  assert.equal((await request('/admin/free-materials/folders/course-folder', 'DELETE')).status, 404);
+  const renamed = await request(`/admin/free-materials/folders/${chapter.id}`, 'PATCH', {name: 'Chapter One'});
+  assert.equal(renamed.status, 200);
+  assert.equal((await renamed.json()).parentId, root.id);
+  const pdf = fixturePdf();
+  const upload = async (title, folderId, allowed) => {
+    const query = new URLSearchParams({title, folderId: folderId || '', downloadsEnabled: String(allowed)});
+    const response = await request(`/admin/free-materials?${query}`, 'POST', pdf);
+    assert.equal(response.status, 201, await response.clone().text());
+    return (await response.json()).id;
+  };
+  assert.equal((await request('/admin/free-materials?title=Invalid&downloadsEnabled=true&folderId=course-folder', 'POST', pdf)).status, 422);
+  const animal = await upload('Animal', leaf.id, true);
+  const plants = await upload('Plants', leaf.id, false);
+  const rootPdf = await upload('Legacy root PDF', null, false);
+  assert.equal((await request(`/free-materials/${plants}/download`, 'GET', undefined, 'student')).status, 403);
+  assert.equal((await request(`/free-materials/${plants}/pages/1`, 'GET', undefined, 'student')).headers.get('content-type'), 'image/png');
+  assert.equal((await request(`/free-materials/${animal}/download`, 'GET', undefined, 'student')).status, 200);
+  assert.equal((await request(`/admin/free-materials/${animal}`, 'PUT',
+    {title: 'Animal', downloadsEnabled: true, folderId: false})).status, 422);
+  const replacement = await PDFDocument.create();
+  replacement.addPage();
+  replacement.addPage();
+  const bytes = Buffer.from(await replacement.save());
+  assert.equal((await request(`/admin/free-materials/${animal}?title=Animal&downloadsEnabled=false`, 'PUT', bytes)).status, 204);
+  const metadata = await (await request(`/free-materials/${animal}`, 'GET', undefined, 'student')).json();
+  assert.equal(metadata.pages, 2);
+  assert.equal(metadata.folderId, leaf.id);
+  assert.ok(metadata.updatedAt >= metadata.createdAt);
+  assert.equal((await request(`/free-materials/${animal}/download`, 'GET', undefined, 'student')).status, 403);
+  assert.equal((await request(`/free-materials/${animal}/pages/2`, 'GET', undefined, 'student')).status, 200);
+  const workspace = await (await request('/free-materials/workspace', 'GET', undefined, 'student')).json();
+  assert.deepEqual(workspace.folders.map(folder => folder.name), ['Science', 'Chapter One', 'Biology']);
+  assert.equal(workspace.items.filter(item => item.folderId === leaf.id).length, 2);
+  assert.equal(workspace.items.find(item => item.id === rootPdf).folderId, null);
+  assert.equal((await request(`/admin/free-materials/folders/${root.id}`, 'DELETE', undefined, 'student')).status, 403);
+  assert.equal((await request(`/admin/free-materials/${plants}`, 'DELETE')).status, 204);
+  assert.equal((await request(`/admin/free-materials/folders/${root.id}`, 'DELETE')).status, 200);
+  assert.equal((await request(`/free-materials/${animal}`, 'GET', undefined, 'student')).status, 404);
+  assert.equal((await request(`/free-materials/${rootPdf}`, 'GET', undefined, 'student')).status, 200);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM course_folders WHERE course='c'").get().count, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM course_folders WHERE scope='free-materials'").get().count, 0);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
 test('free tests stay separate from paid courses and enforce publication on every attempt', async t => {
@@ -282,6 +420,18 @@ test('admin approval grants only the confirmed student access to their course, t
   const resultPdf = await request(`/attempts/${result.attemptId}/result.pdf`, 'buyer');
   assert.equal(resultPdf.headers.get('content-type'), 'application/pdf');
   assert.equal((await request(`/attempts/${result.attemptId}/result.pdf`, 'other')).status, 404);
+  const resultPath = `/attempts/${result.attemptId}/result.pdf`;
+  const resultPreview = await request(`${resultPath}?preview=info`, 'buyer');
+  assert.equal(resultPreview.status, 200);
+  const {pages: resultPages} = await resultPreview.json();
+  assert.ok(Number.isSafeInteger(resultPages) && resultPages >= 1);
+  const resultImage = await request(`${resultPath}?preview=page&page=1`, 'buyer');
+  assert.equal(resultImage.headers.get('content-type'), 'image/png');
+  assert.equal((await sharp(Buffer.from(await resultImage.arrayBuffer())).metadata()).format, 'png');
+  assert.equal((await request(`${resultPath}?preview=page&page=1`, 'other')).status, 404);
+  assert.equal((await request(`${resultPath}?preview=page&page=0`, 'buyer')).status, 422);
+  assert.equal((await request(`${resultPath}?preview=page&page=${resultPages + 1}`, 'buyer')).status, 404);
+  assert.equal((await request(`${resultPath}?preview=unsupported`, 'buyer')).status, 422);
   const receiptPdf = await request(`${path}/receipt.pdf`, 'buyer');
   assert.equal(receiptPdf.headers.get('content-type'), 'application/pdf');
   assert.equal(Buffer.from(await receiptPdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
@@ -1029,6 +1179,7 @@ test('mock and live question paper switches require a completed attempt and pres
     const path = `/tests/${testId}`;
     assert.equal((await request(`${path}/question-paper.pdf`, 'student')).status, 403);
     assert.equal((await request(`${path}/question-paper.pdf`, 'other')).status, 403);
+    assert.equal((await request(`${path}/question-paper.pdf?preview=info`, 'student')).status, 403);
     const visible = await (await request(path, 'student')).json();
     assert.equal(visible.questionPaperDownload, true);
     assert.equal(visible.questions[0].answer, undefined);
@@ -1041,11 +1192,19 @@ test('mock and live question paper switches require a completed attempt and pres
     assert.equal(paper.status, 200);
     assert.equal(paper.headers.get('content-type'), 'application/pdf');
     assert.equal(Buffer.from(await paper.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+    const preview = await request(`${path}/question-paper.pdf?preview=info`, 'student');
+    assert.ok((await preview.json()).pages >= 1);
+    const image = await request(`${path}/question-paper.pdf?preview=page&page=1`, 'student');
+    assert.equal(image.headers.get('content-type'), 'image/png');
+    assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).format, 'png');
+    assert.equal((await request(`${path}/question-paper.pdf?preview=page&page=1`, 'other')).status, 403);
     const after = db.prepare('SELECT COUNT(*) AS count FROM attempts WHERE uid=? AND test=?').get('student', testId).count;
     assert.equal(after, before);
     const edit = {title: input.title, questions: question, questionPaperDownload: false};
     assert.equal((await request(`/admin/published/tests/${testId}`, 'admin', 'PUT', edit)).status, 204);
     assert.equal((await request(`${path}/question-paper.pdf`, 'student')).status, 403);
+    assert.equal((await request(`${path}/question-paper.pdf?preview=info`, 'student')).status, 403);
+    assert.equal((await request(`${path}/question-paper.pdf?preview=page&page=1`, 'student')).status, 403);
     assert.equal((await request(`/admin/published/tests/${testId}`, 'admin', 'PUT',
       {...edit, questionPaperDownload: true})).status, 204);
     assert.equal((await request(`${path}/question-paper.pdf`, 'student')).status, 200);
