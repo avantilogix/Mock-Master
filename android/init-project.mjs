@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { ConsoleLog, TwaGenerator, TwaManifest } from '@bubblewrap/core';
 
 const target = resolve('android/generated');
+const appVersion = 24;
 const keystore = process.env.MISSION_SELECTION_KEYSTORE_PATH;
 if (!keystore) throw new Error('Set MISSION_SELECTION_KEYSTORE_PATH.');
 
@@ -14,8 +15,8 @@ manifest.startUrl = '/';
 manifest.name = 'Mission Selection';
 manifest.launcherName = 'Mission';
 manifest.packageId = 'com.avantilogix.missionselection';
-manifest.appVersionCode = 23;
-manifest.appVersionName = '23';
+manifest.appVersionCode = appVersion;
+manifest.appVersionName = String(appVersion);
 manifest.display = 'standalone';
 manifest.orientation = 'default';
 manifest.minSdkVersion = 24;
@@ -75,10 +76,10 @@ public class LauncherActivity extends Activity {
         webView = new WebView(this);
         SharedPreferences preferences = getSharedPreferences("mission_selection", MODE_PRIVATE);
         int cachedVersion = preferences.getInt("web_cache_version", 0);
-        if (cachedVersion < 23) {
+        if (cachedVersion < ${appVersion}) {
             webView.clearCache(true);
             webView.clearHistory();
-            preferences.edit().putInt("web_cache_version", 23).apply();
+            preferences.edit().putInt("web_cache_version", ${appVersion}).apply();
         }
         webView.setLongClickable(false);
         webView.setOnLongClickListener(view -> true);
@@ -153,7 +154,7 @@ public class LauncherActivity extends Activity {
         settings.setAllowContentAccess(true);
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " MissionSelectionSecureApp/23");
+        settings.setUserAgentString(settings.getUserAgentString() + " MissionSelectionSecureApp/${appVersion}");
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
