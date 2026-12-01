@@ -63,7 +63,7 @@ function courseSlider(courses, slides, {label, dotName, className}) {
     dot.addEventListener('click', () => go(index));
     return dot;
   });
-  const dotList = el('div', {class: 'home-slider-dots', 'aria-label': 'Choose a course'}, dots);
+  const dotList = el('div', {class: 'home-slider-dots', 'aria-label': `Choose a ${dotName}`}, dots);
   let position = 0;
   const update = index => {
     position = Math.max(0, Math.min(courses.length - 1, index));
@@ -90,7 +90,7 @@ function courseSlider(courses, slides, {label, dotName, className}) {
     track, courses.length > 1 ? dotList : null);
 }
 
-function courseDiscovery(rows, me, uid, comingImage = null) {
+function courseDiscovery(rows, me, uid, banners) {
   rows = rows.filter(course => !course.expired);
   const sections = [];
   const available = new Map(rows.filter(course => !owns(me, course.id)).map(course => [String(course.id), course]));
@@ -124,22 +124,13 @@ function courseDiscovery(rows, me, uid, comingImage = null) {
     });
     sections.push(section);
   }
-  if (!rows.length && !comingImage) return sections;
-  const slides = rows.map(course => {
-    const slide = link('', `#course/${idPart(course.id)}`, 'home-course-slide');
-    slide.setAttribute('aria-label', `View course: ${course.title}`);
-    slide.append(courseCover(course, 'home-slider-cover'), el('span', {class: 'home-slide-title'}, course.title));
-    return slide;
-  });
-  const sliderItems = [...rows];
-  if (comingImage) {
-    sliderItems.push({title: 'Coming Soon'});
-    slides.push(el('div', {class: 'home-course-slide home-coming-soon', role: 'group', 'aria-label': 'Coming Soon course'},
-      coverGallery({title: 'Coming Soon course', images: [comingImage]}, 'home-slider-cover')));
-  }
+  if (!banners.length) return sections;
+  const slides = banners.map(image => el('div', {class: 'home-course-slide home-banner-slide',
+    role: 'group', 'aria-label': image.title},
+  el('img', {src: image.url, alt: image.title, width: 1600, height: 900, loading: 'lazy', decoding: 'async', draggable: 'false'})));
   sections.push(el('section', {class: 'home-course-discovery', 'aria-labelledby': 'home-course-discovery-title'},
     el('div', {class: 'section-heading'}, el('h2', {id: 'home-course-discovery-title'}, 'Explore courses')),
-    courseSlider(sliderItems, slides, {label: 'Course covers', dotName: 'course', className: 'home-cover-slider'})));
+    courseSlider(banners, slides, {label: 'Home banners', dotName: 'banner', className: 'home-cover-slider'})));
   return sections;
 }
 
@@ -170,40 +161,40 @@ function courseCard(course, index, me, ctx, myCourse = false) {
 export function showDashboard(main, ctx, me, userDisplayName) {
   const courses = el('div', {class: 'grid'});
   const discovery = el('div', {class: 'home-discovery'});
-  const comingFeedback = status();
-  const comingRetry = button('Try Again', 'secondary');
-  const comingNotice = el('div', {hidden: ''}, comingFeedback, comingRetry);
-  let discoveryRows;
-  let comingImage = null;
+  const bannerFeedback = status();
+  const bannerRetry = button('Try Again', 'secondary');
+  const bannerNotice = el('div', {hidden: ''}, bannerFeedback, bannerRetry);
+  let discoveryRows = [];
+  let bannerImages = [];
   const renderDiscovery = () => {
     if (discoveryRows && ctx.current()) {
-      discovery.replaceChildren(...courseDiscovery(discoveryRows, me, ctx.user?.uid, comingImage));
+      discovery.replaceChildren(...courseDiscovery(discoveryRows, me, ctx.user?.uid, bannerImages));
     }
   };
-  const refreshComingImage = () => {
+  const refreshBanners = () => {
     if (!ctx.current() || document.visibilityState !== 'visible') return;
-    run(comingRetry, comingFeedback, async () => {
+    run(bannerRetry, bannerFeedback, async () => {
       try {
-        const {image} = await api('/coming-soon-course', {ctx});
-        if (image !== comingImage) {
-          comingImage = image;
+        const {images} = await api('/home-banners', {ctx});
+        if (JSON.stringify(images) !== JSON.stringify(bannerImages)) {
+          bannerImages = images;
           renderDiscovery();
         }
-        comingNotice.hidden = true;
-        say(comingFeedback, '');
+        bannerNotice.hidden = true;
+        say(bannerFeedback, '');
       } catch (error) {
-        if (ctx.current() && error.name !== 'AbortError') comingNotice.hidden = false;
+        if (ctx.current() && error.name !== 'AbortError') bannerNotice.hidden = false;
         throw error;
       }
     }, '');
   };
-  comingRetry.addEventListener('click', refreshComingImage);
-  window.addEventListener('focus', refreshComingImage, {signal: ctx.signal});
-  document.addEventListener('visibilitychange', refreshComingImage, {signal: ctx.signal});
+  bannerRetry.addEventListener('click', refreshBanners);
+  window.addEventListener('focus', refreshBanners, {signal: ctx.signal});
+  document.addEventListener('visibilitychange', refreshBanners, {signal: ctx.signal});
   const displayName = me?.name?.trim() || me?.displayName?.trim() || userDisplayName?.trim();
   main.append(
     el('section', {class: 'home-greeting'}, el('h1', {}, `Hello, ${displayName || 'learner'}`)),
-    discovery, comingNotice,
+    discovery, bannerNotice,
     el('section', {class: 'section'},
       el('div', {class: 'section-heading'}, el('h2', {}, 'Quick Access')),
       el('div', {class: 'shortcut-grid'},
@@ -231,7 +222,7 @@ export function showDashboard(main, ctx, me, userDisplayName) {
     courses.replaceChildren(...(selected.length ? selected.map(courseCardWithProfile(me, ctx)) :
       [el('p', {class: 'empty'}, me ? 'No purchased missions yet. Explore the catalog to begin.' : 'Explore available missions and sign in when you are ready.')]));
   });
-  refreshComingImage();
+  refreshBanners();
 }
 
 const courseCardWithProfile = (me, ctx, myCourse = false) => (course, index) => courseCard(course, index, me, ctx, myCourse);

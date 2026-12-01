@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {signIn} from './helpers.js';
+import {signIn, submitExam} from './helpers.js';
 
 const admin = {Authorization: 'Bearer dummy:+919999999999'};
 const student = {Authorization: 'Bearer dummy:+919876543210'};
@@ -165,8 +165,7 @@ test('live visibility keeps schedules, active submissions, saved results and adm
     const row = await openRow(page, active);
     await row.getByRole('button', {name: `Hide ${active}`, exact: true}).click();
     await expect(row.getByRole('button', {name: `Show ${active}`, exact: true})).toBeVisible();
-    learner.once('dialog', dialog => dialog.accept());
-    await learner.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+    await submitExam(learner);
     await expect(learner.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
     await learner.getByRole('button', {name: 'Download Result PDF', exact: true}).click();
     await expect(learner.getByText(savedMessage)).toBeVisible();

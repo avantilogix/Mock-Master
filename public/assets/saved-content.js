@@ -164,8 +164,8 @@ export function saveResultDownload(ctx, attemptId, title) {
     downloadPath: path, validatePath: path, updatedAt: 'formatted-result-v1'});
 }
 
-export function savePdfDownload(ctx, path, title) {
-  return saveDownload(ctx, {type: 'document-pdf', id: path, title, downloadPath: path, validatePath: path});
+export function savePdfDownload(ctx, path, title, updatedAt) {
+  return saveDownload(ctx, {type: 'document-pdf', id: path, title, downloadPath: path, validatePath: path, updatedAt});
 }
 
 export function saveControl(ctx, item) {

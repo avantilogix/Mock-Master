@@ -2,6 +2,11 @@ import {expect} from '@playwright/test';
 
 const signedInPages = new WeakSet();
 
+export async function submitExam(page) {
+  await page.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+  await page.getByRole('dialog').getByRole('button', {name: 'Submit test', exact: true}).click();
+}
+
 export async function signIn(page, phone = '98765 43210') {
   if (signedInPages.has(page)) {
     await page.evaluate(() => localStorage.removeItem('mission-selection-dummy-phone'));

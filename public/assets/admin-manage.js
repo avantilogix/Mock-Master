@@ -1,6 +1,6 @@
 import {api} from './services.js';
 import {adminEditorView} from './admin-editor.js';
-import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
+import {downloadMessage, savePdfDownload} from './saved-content.js?v=student-results-register-v1';
 import {visibilitySelect} from './visibility.js';
 import {contentKinds, uploadCurrentAffairsMedia} from './reports.js?v=refresh-icons-v3';
 import {coverGallery, coverPicker} from './publishing-media.js';
@@ -512,7 +512,7 @@ export function publishedManager({ctx, onChange, ...helpers}) {
       }, 'Loading results…'));
       pdf.addEventListener('click', () => run(pdf, rowFeedback, async () => {
         say(rowFeedback, downloadMessage(await savePdfDownload(ctx, `/admin/tests/${idPart(item.id)}/results.pdf`,
-          `${item.title} - Student Results`)));
+          `${item.title} - Student Results`, 'student-results-register-v1')));
       }, 'Preparing PDF…'));
       article.querySelector('.manage-actions').append(results, pdf);
     }

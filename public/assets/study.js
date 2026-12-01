@@ -114,6 +114,28 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
       previous, next);
     const mark = button('Mark for Review', 'secondary exam-mark-button');
     const submit = button('Submit Exam', 'exam-submit-button');
+    const confirmationTitle = el('h2', {id: 'exam-confirm-title'}, 'Ready to submit?');
+    const confirmationSummary = el('div', {class: 'exam-confirm-summary'});
+    const keepWorking = button('Keep working', 'secondary');
+    keepWorking.autofocus = true;
+    const confirmSubmit = button('Submit test', 'exam-confirm-submit');
+    const confirmation = el('dialog', {class: 'exam-confirm-dialog', 'aria-labelledby': 'exam-confirm-title',
+      'aria-describedby': 'exam-confirm-description'},
+      el('span', {class: 'exam-confirm-icon'}, icon('test', 'line-icon')),
+      confirmationTitle,
+      el('p', {id: 'exam-confirm-description'}, 'Your answers will be saved. You cannot change them after submitting.'),
+      confirmationSummary,
+      el('div', {class: 'exam-confirm-actions'}, keepWorking, confirmSubmit));
+    keepWorking.addEventListener('click', () => confirmation.close());
+    const confirmSubmission = (leaving = false) => {
+      if (finished || submitted || visibilityState.pending || confirmation.open) return;
+      confirmationTitle.textContent = leaving ? 'Submit before leaving?' : 'Ready to submit?';
+      const answered = answers.filter(answer => answer !== null).length;
+      confirmationSummary.replaceChildren(
+        ...[[answered, 'Answered'], [answers.length - answered, 'Unanswered'], [marked.size, 'For review']]
+          .map(([count, label]) => el('div', {}, el('strong', {}, count), el('span', {}, label))));
+      confirmation.showModal();
+    };
 
     const save = () => api(`${path}/progress`, {
       ctx, auth: true, method: 'PUT', json: {answers, marked: [...marked]},
@@ -216,6 +238,7 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
     let releaseNavigation = () => {};
     const finish = async () => {
       if (submitted) return;
+      if (confirmation.open) confirmation.close();
       submitted = true;
       submit.disabled = true;
       retrySubmission.hidden = true;
@@ -364,9 +387,8 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
 
     };
     retrySubmission.addEventListener('click', finish);
-    submit.addEventListener('click', () => {
-      if (window.confirm('Submit this attempt? You cannot change answers after submission.')) finish();
-    });
+    confirmSubmit.addEventListener('click', finish);
+    submit.addEventListener('click', () => confirmSubmission());
     const tick = () => {
       const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       timer.textContent = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
@@ -416,15 +438,14 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
     releaseNavigation = ctx.guardExamNavigation(() => {
       if (submitted || visibilityState.pending) {
         say(feedback, 'Your test must finish submitting before you leave.', true);
-      } else if (window.confirm('Submit this test before leaving? Your answers cannot be changed after submission.')) {
-        finish();
-      }
+      } else confirmSubmission(true);
     });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('beforeunload', beforeUnload);
     window.addEventListener('mission-connection-change', onConnectionChange);
     ctx.signal.addEventListener('abort', () => {
       clearInterval(timerId);
+      if (confirmation.open) confirmation.close();
       releaseNavigation();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('beforeunload', beforeUnload);
@@ -437,7 +458,7 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
       scoringInfo, timer),
       el('div', {class: 'exam-layout'}, el('div', {class: 'exam-main'}, questionNavigation, questionArea),
         el('aside', {class: 'exam-sidebar'}, paletteHeading, counters, palette)),
-      el('div', {class: 'exam-actions'}, mark, submit, retrySubmission), feedback);
+      el('div', {class: 'exam-actions'}, mark, submit, retrySubmission), feedback, confirmation);
     renderQuestion();
     if (visibilityState.pending) {
       switchWarning.hidden = false;

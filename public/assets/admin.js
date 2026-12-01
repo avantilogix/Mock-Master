@@ -3,9 +3,10 @@ import {adminEditorView} from './admin-editor.js';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {visibilitySelect} from './visibility.js';
 import {courseAnalyticsPanel} from './course-analytics.js';
-import {publishedManager, weekdays} from './admin-manage.js?v=admin-edit-screens-v1';
+import {publishedManager, weekdays} from './admin-manage.js?v=student-results-register-v1';
 import {freeMaterialsAdmin} from './free-materials.js?v=admin-edit-screens-v1';
 import {couponAdmin} from './coupons.js?v=admin-edit-screens-v1';
+import {homeBannersAdmin} from './home-banners.js?v=home-banners-v1';
 import {adminContentForm} from './reports.js?v=refresh-icons-v3';
 import {coverPicker} from './publishing-media.js';
 import {importQuestionReview, manualQuestions} from './manual-questions.js?v=bilingual-import-v1';
@@ -63,48 +64,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
         el('strong', {}, String(value)), el('small', {}, hint)))));
   });
   const get = path => api(path, {ctx, auth: true});
-  const comingCover = coverPicker(ctx, {single: true, required: true, label: 'Upload Course Image'});
-  const comingPreview = el('div', {class: 'coming-soon-preview'});
-  const comingSave = button('Save Image', null, 'submit');
-  const comingRemove = button('Remove Image', 'secondary');
-  comingRemove.hidden = true;
-  const comingFeedback = status();
-  const comingFields = el('fieldset', {class: 'upload-fields'}, comingCover.node,
-    comingPreview, el('div', {class: 'actions'}, comingSave, comingRemove));
-  const comingForm = el('form', {class: 'coming-soon-form'}, comingFields, comingFeedback);
-  const showComingImage = image => {
-    comingPreview.replaceChildren(...(image ? [el('img', {class: 'cover-photo',
-      src: `/api/publishing-images/${encodeURIComponent(image)}`, alt: 'Coming Soon course image'})] : []));
-    comingRemove.hidden = !image;
-  };
-  const loadComingImage = async () => {
-    const {image} = await api('/coming-soon-course', {ctx});
-    showComingImage(image);
-  };
-  const comingPanel = panel('Coming Soon Courses', comingForm);
-  bindForm(comingForm, comingSave, comingFeedback, async () => {
-    comingFields.disabled = true;
-    try {
-      const [image] = await comingCover.upload();
-      await api('/admin/coming-soon-course', {ctx, auth: true, method: 'PUT', json: {image}});
-      showComingImage(image);
-      comingCover.clear();
-      say(comingFeedback, 'Course image saved. It is now visible in Explore courses.');
-    } finally {
-      comingFields.disabled = false;
-    }
-  }, 'Uploading and saving image...');
-  comingRemove.addEventListener('click', () => run(comingRemove, comingFeedback, async () => {
-    comingFields.disabled = true;
-    try {
-      await api('/admin/coming-soon-course', {ctx, auth: true, method: 'DELETE'});
-      comingCover.clear();
-      showComingImage(null);
-      say(comingFeedback, 'Course image removed from Explore courses.');
-    } finally {
-      comingFields.disabled = false;
-    }
-  }, 'Removing image...'));
+  const banners = homeBannersAdmin(ctx);
   let manager;
   const publishes = /^\/admin\/(videos|physical-books|content\/|courses|seed-samples|timetable)/;
   const post = async (path, body) => {
@@ -622,7 +582,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   main.append(paymentPanel,
   panel('Quick Start', el('p', {class: 'muted'},
     'Add or refresh three ready-made missions with mock tests and protected starter books.'), samples, sampleStatus),
-  panel('Create a Course', createForm), comingPanel, content,
+  panel('Create a Course', createForm), banners.node, content,
   panel('Manage Published Content', el('p', {class: 'muted'},
     'See everything you have published with its date. Edit details or delete items students should no longer see.'), manager.node));
   loadPayments();
@@ -1110,17 +1070,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const areas = [
     {label: 'Course-Wise Analytics', description: 'Purchases and revenue by course', icon: 'progress',
       open: () => openList({label: 'Course-Wise Analytics', list: courseAnalytics.node, onOpen: courseAnalytics.reload})},
-    {label: 'Coming Soon Courses', description: 'Upload or replace the Home course image', icon: 'course-stack',
-      open: () => openList({label: 'Coming Soon Courses', list: comingPanel,
-        onOpen: () => run(comingSave, comingFeedback, async () => {
-          comingFields.disabled = true;
-          try {
-            await loadComingImage();
-            say(comingFeedback, '');
-          } finally {
-            comingFields.disabled = false;
-          }
-        }, 'Loading image...')})},
+    {label: 'Home Banners', description: 'Upload, preview and remove Home carousel images', icon: 'course-stack',
+      open: () => openList({label: 'Home Banners', list: banners.node, onOpen: banners.reload})},
     {label: 'Free Study Material', description: 'Publish free PDFs and manage downloads', icon: 'book-open',
       open: () => openList({label: 'Free Study Material', list: freeMaterials.list, add: freeMaterials.add,
         addLabel: 'Add Free Study Material', onOpen: freeMaterials.reload})},
@@ -1174,7 +1125,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   ];
   const showOverview = () => {
     const groups = [
-      ['Learning', ['Courses', 'Coming Soon Courses', 'Mock Tests', 'Free Test Series', 'Study Materials', 'Free Study Material', 'Learning Resources']],
+      ['Learning', ['Courses', 'Home Banners', 'Mock Tests', 'Free Test Series', 'Study Materials', 'Free Study Material', 'Learning Resources']],
       ['Commerce', ['Course Payments', 'Coupons', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders', 'Payment Settings']],
       ['Operations', ['YouTube Videos', 'Timetable', 'Students', 'Support', 'Social Links']],
     ];

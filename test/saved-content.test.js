@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {downloadQuestionPaper, openSaved, removeSaved, saveContent, savedItems, savedPart, saveResultDownload} from '../public/assets/saved-content.js';
+import {downloadQuestionPaper, openSaved, removeSaved, saveContent, savedItems, savedPart, savePdfDownload, saveResultDownload} from '../public/assets/saved-content.js';
 
 function fakeIndexedDB() {
   const stores = new Map();
@@ -75,6 +75,24 @@ test('saving an older question paper replaces its cached PDF with the new layout
   const saved = await openSaved(ctx, 'test-pdf', 'paper-test');
   assert.equal(await (await savedPart(saved, 1)).text(), contents);
   assert.equal(await downloadQuestionPaper(ctx, {id: 'test', title: 'Test'}), false);
+});
+
+test('re-exporting student results upgrades the saved report without duplicate entries', async t => {
+  const oldDB = globalThis.indexedDB;
+  const oldFetch = globalThis.fetch;
+  t.after(() => { globalThis.indexedDB = oldDB; globalThis.fetch = oldFetch; });
+  globalThis.indexedDB = fakeIndexedDB();
+  let contents = 'old results table';
+  globalThis.fetch = async () => new Response(contents, {headers: {'Content-Type': 'application/pdf'}});
+  const ctx = {user: {uid: 'admin', getIdToken: async () => 'token'}, current: () => true};
+  const path = '/admin/tests/test/results.pdf';
+  await savePdfDownload(ctx, path, 'Student Results');
+  contents = 'branded student results register';
+  assert.equal(await savePdfDownload(ctx, path, 'Student Results', 'student-results-register-v1'), true);
+  const saved = await openSaved(ctx, 'document-pdf', path);
+  assert.equal(await (await savedPart(saved, 1)).text(), contents);
+  assert.equal((await savedItems('admin')).length, 1);
+  assert.equal(await savePdfDownload(ctx, path, 'Student Results', 'student-results-register-v1'), false);
 });
 
 test('saved content is account-scoped, revalidated, removed, and cleaned up on failure', async t => {

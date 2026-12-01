@@ -307,26 +307,27 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 .home-course-discovery .section-heading { align-items: center; margin-bottom: .65rem; }
 .home-course-discovery .section-heading h2 { margin: 0; font-size: 1.15rem; }
 .home-slider-frame { position: relative; min-width: 0; overflow: hidden; border-radius: 1rem; }
+.home-cover-slider { border: 1px solid var(--line); background: white; box-shadow: 0 8px 24px rgba(26,79,128,.07); }
 .home-course-track { display: flex; width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; border-radius: 1rem; }
 .home-course-track::-webkit-scrollbar { display: none; }
-.home-course-slide { position: relative; flex: 0 0 100%; min-width: 0; aspect-ratio: 16 / 9; overflow: hidden; scroll-snap-align: start; background: var(--surface-raised); color: white; text-decoration: none; }
-.home-slider-cover { width: 100%; height: 100%; border-radius: 0; }
-.home-slider-cover .cover-photo { height: 100%; aspect-ratio: auto; object-fit: contain; }
-.home-slider-cover.catalog-course-placeholder .line-icon { width: 3rem; height: 3rem; }
-.coming-soon-preview:empty { display: none; }
-.coming-soon-preview .cover-photo { max-height: 22rem; object-fit: contain; }
-.home-slide-title { position: absolute; inset: auto 0 0; padding: 2.5rem 1rem .75rem; background: linear-gradient(transparent, rgba(7, 27, 55, .88)); color: white; font-weight: 750; line-height: 1.3; }
-.home-cover-slider.has-dots .home-slide-title { padding-bottom: 2.9rem; }
+.home-course-slide { position: relative; display: flex; flex-direction: column; flex: 0 0 100%; min-width: 0; overflow: hidden; scroll-snap-align: start; background: white; color: var(--ink); text-decoration: none; }
 .home-slider-dots { display: flex; width: max-content; max-width: min(80%, 22rem); overflow-x: auto; scrollbar-width: none; }
 .home-slider-dots::-webkit-scrollbar { display: none; }
-.home-cover-slider .home-slider-dots { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); }
+.home-cover-slider .home-slider-dots { margin-inline: auto; }
 .home-recent-slider .home-slider-dots { margin-inline: auto; }
 #main button.home-slider-dot { display: grid; place-items: center; flex: 0 0 2.75rem; width: 2.75rem; min-width: 2.75rem; height: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; background: transparent; box-shadow: none; }
 .home-slider-dot::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: #a7bed3; }
 .home-slider-dot[aria-current="true"]::before { width: 1.1rem; border-radius: 1rem; background: var(--accent); }
-.home-cover-slider .home-slider-dot::before { background: rgba(255,255,255,.6); }
-.home-cover-slider .home-slider-dot[aria-current="true"]::before { background: white; }
 .home-course-section { margin-block-start: 1rem; }
+.home-banner-slide { display: block; aspect-ratio: 16 / 9; }
+.home-banner-slide > img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.home-banner-admin-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; }
+.home-banner-admin-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 1rem; background: white; }
+.home-banner-admin-card > img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; }
+.home-banner-admin-details { display: grid; justify-items: start; gap: .55rem; padding: 1rem; overflow-wrap: anywhere; }
+.home-banner-admin-details button { min-height: 2.75rem; }
+.home-banner-admin-card > .status:not(:empty) { margin: 0 1rem 1rem; }
+.home-banner-upload { margin-bottom: 1rem; }
 .catalog-course-list { display: grid; grid-template-columns: 1fr; gap: .7rem; }
 .catalog-course-card { display: grid; grid-template-columns: minmax(7rem, 38%) minmax(0, 1fr); align-items: center; gap: .8rem; min-width: 0; padding: .7rem; border: 1px solid var(--line); border-radius: 1rem; background: white; box-shadow: 0 6px 18px rgba(26, 79, 128, .06); }
 .catalog-course-cover { display: block; width: 100%; min-width: 0; aspect-ratio: 16 / 9; overflow: hidden; border-radius: .75rem; background: var(--surface-raised); }

@@ -57,19 +57,24 @@ export function publishingMedia(api, { bucket, processDocument, storage = {
   save: (id, bytes) => bucket.file(pathFor(id)).save(bytes, { resumable: false, contentType: 'image/webp' }),
   exists: async id => (await bucket.file(pathFor(id)).exists())[0],
 } }) {
+  const save = async bytes => {
+    const id = createHash('sha256').update(bytes).digest('hex');
+    await storage.save(id, bytes);
+    return id;
+  };
   api.get('/publishing-images/:id', async (req, res) => {
     if (!imageId.test(req.params.id)) fail(404, 'Image not found.');
     const image = await storage.download(req.params.id);
     res.set('Cache-Control', 'public, max-age=31536000, immutable').type('image/webp').send(image);
   });
   return {
+    save,
     adminRoutes() {
       api.post('/admin/publishing-images', express.raw({ type: 'application/octet-stream', limit: '6mb', inflate: false }),
         async (req, res) => {
           const bytes = await processDocument(() => encodeCover(req.body));
           // Covers are public marketing assets, shared safely when identical content is uploaded.
-          const id = createHash('sha256').update(bytes).digest('hex');
-          await storage.save(id, bytes);
+          const id = await save(bytes);
           res.status(201).json({ id });
         });
     },

@@ -13,9 +13,10 @@ export function coverPicker(ctx, {existing = [], required = false, single = fals
     }
     return '';
   });
-  const node = field(label, file, single ? 'Choose one JPEG, PNG, or WebP image up to 6 MB. Save it to show it on Home.' : existing.length ?
+  const hint = single ? 'Choose one JPEG, PNG, or WebP image up to 6 MB. Save it to show it on Home.' : existing.length ?
     `Current gallery: ${existing.length} images. Select 1–8 images to replace it, or leave blank to keep it.` :
-    `${required ? 'Add' : 'Optional: add'} 1–8 JPEG, PNG, or WebP images (6 MB each). These are visible to students.`);
+    `${required ? 'Add' : 'Optional: add'} 1–8 JPEG, PNG, or WebP images (6 MB each). These are visible to students.`;
+  const node = field(label, file, hint);
   const feedback = el('p', {class: 'muted cover-selection', role: 'status'});
   node.append(feedback);
   const clear = () => { file.value = ''; feedback.textContent = ''; };

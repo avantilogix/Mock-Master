@@ -16,11 +16,12 @@ import { chapterInput, folderBody, folderSubtree, folderView, idInput, itemFolde
 import { isPublicResourceTest } from '../firebase-functions/course-entitlements.js';
 import { rankFirstAttempts } from '../firebase-functions/attempt-ranking.js';
 import { comingSoonCourses, publishingMedia } from '../firebase-functions/publishing-media.js';
+import {defaultHomeBanners, homeBanners} from '../firebase-functions/home-banners.js';
 import { sendPdfDownload } from '../firebase-functions/protected-pdf.js';
 import { freeMaterialFolders } from '../firebase-functions/workspace-routes.js';
 import { registerVisibilityRoutes, visibilityInput } from '../firebase-functions/visibility.js';
 import {courseAnalytics, emailInput} from '../firebase-functions/course-analytics.js';
-import {buildQuestionPaperPdf, buildResultPdf} from '../firebase-functions/result-pdf.js';
+import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from '../firebase-functions/result-pdf.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, registerCouponAdmin, sqliteCoupons} from '../firebase-functions/coupons.js';
 
 function text(value, label, max) {
@@ -229,6 +230,18 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
         'coming-soon-course', image);
     },
     remove: async () => { run('DELETE FROM settings WHERE key=?', 'coming-soon-course'); },
+  });
+  const readBanners = () => {
+    const setting = one('SELECT value FROM settings WHERE key=?', 'home-banners');
+    return setting ? JSON.parse(setting.value) : defaultHomeBanners;
+  };
+  const banners = homeBanners(api, {media, read: readBanners, processDocument,
+    update: change => transaction(() => {
+      const images = change(readBanners());
+      run('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value=excluded.value',
+        'home-banners', JSON.stringify(images));
+      return images;
+    }),
   });
   api.get('/courses', (_req, res) => res.json(all(`SELECT id, title, description, price,
     downloads_enabled AS downloadsEnabled FROM courses WHERE id NOT IN (?, ?) AND archived=0 AND is_visible=1 ORDER BY rowid DESC`, CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID)));
@@ -999,6 +1012,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   registerCouponAdmin(api, coupons);
   media.adminRoutes();
   comingSoon.adminRoutes();
+  banners.adminRoutes();
   api.get('/admin/courses', (req, res) => res.json(all(`SELECT id, title, description, price,
     archived, is_visible AS isVisible, downloads_enabled AS downloadsEnabled FROM courses
     WHERE id NOT IN (?, ?) AND (archived=0 OR ?=1) ORDER BY rowid DESC`,
@@ -1127,30 +1141,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       s.name, s.phone FROM attempts a JOIN students s ON s.uid=a.uid WHERE a.test=? ORDER BY a.created_at DESC`, row.id);
     const finalRows = rankFirstAttempts(results.filter(result =>
       !row.live || Date.parse(result.createdAt) <= Date.parse(row.expires_at)));
-    const pdf = await PDFDocument.create();
-    const regular = await pdf.embedFont(StandardFonts.Helvetica);
-    const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-    let page = pdf.addPage([595, 842]);
-    const blue = rgb(.03, .2, .42);
-    page.drawRectangle({x: 36, y: 785, width: 523, height: 30, color: blue});
-    page.drawText(`${row.title.toUpperCase()} — RESULT BY MISSION SELECTION`, {x: 47, y: 795, size: 12, font: bold, color: rgb(1,1,1)});
-    page.drawRectangle({x: 36, y: 750, width: 523, height: 25, color: rgb(.98,.71,.47)});
-    [['Rank', 48], ['Name', 105], ['Marks', 500]].forEach(([label, x]) =>
-      page.drawText(label, {x, y: 758, size: 9, font: bold}));
-    let y = 725;
-    for (const result of finalRows) {
-      if (y < 52) {
-        page = pdf.addPage([595, 842]); y = 792;
-      }
-      const shade = result.rank % 2 ? rgb(.94, .98, .96) : rgb(1, 1, 1);
-      page.drawRectangle({x: 36, y: y - 8, width: 523, height: 24, color: shade, borderColor: rgb(.15,.25,.35), borderWidth: .35});
-      page.drawText(String(result.rank), {x: 51, y, size: 9, font: regular});
-      page.drawText(result.name || 'Student', {x: 105, y, size: 9, font: regular});
-      page.drawText(`${result.score} / ${result.maxMarks || 0}`, {x: 480, y, size: 9, font: bold});
-      y -= 25;
-    }
-    page.drawText(`Generated ${new Date().toLocaleString('en-IN', {timeZone:'Asia/Kolkata'})} IST • Admin confidential`, {x: 36, y: 24, size: 7, font: regular, color: rgb(.35,.4,.45)});
-    await sendPdfDownload(req, res, Buffer.from(await pdf.save()), `${row.title}-results.pdf`,
+    const pdf = await processDocument(() => buildStudentResultsPdf(row, finalRows));
+    await sendPdfDownload(req, res, pdf, `${row.title}-results.pdf`,
       {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/admin/payments/:id/receipt.pdf', async (req, res) => {

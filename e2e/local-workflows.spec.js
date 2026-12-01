@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {createRequire} from 'node:module';
-import {signIn} from './helpers.js';
+import {signIn, submitExam} from './helpers.js';
 
 const sharp = createRequire(import.meta.url)('sharp');
 
@@ -613,6 +613,8 @@ test('home course slider and device-local recent interest respect course availab
   let visibleCourses = courses;
   let purchases = [];
   await page.route('**/api/courses', route => route.fulfill({json: visibleCourses}));
+  await page.route('**/api/home-banners', route => route.fulfill({json: {images: courses.slice(0, 4)
+    .map(course => ({id: course.id, title: course.title, url: '/api/publishing-images/slider-image', width: 1600, height: 900}))}}));
   await page.route('**/api/courses/*/reviews', route => route.fulfill({json: []}));
   await page.route('**/api/publishing-images/slider-image', route => route.fulfill({
     contentType: 'image/png',
@@ -626,14 +628,14 @@ test('home course slider and device-local recent interest respect course availab
   });
   await signIn(page, '98765 43295');
   await page.goto('/#home');
-  const carousel = page.getByRole('region', {name: 'Course covers'});
+  const carousel = page.getByRole('region', {name: 'Home banners'});
   const recent = page.locator('.home-recent-course');
   await expect(carousel.locator('.home-course-slide')).toHaveCount(4);
   await expect(recent).toHaveCount(0);
   await expect(page.getByRole('link', {name: /^Browse all$/i})).toHaveCount(0);
   await expect(page.getByRole('button', {name: /^(Previous|Next) course$/})).toHaveCount(0);
-  await expect(carousel.locator('img')).toHaveAttribute('src', '/api/publishing-images/slider-image');
-  await expect(carousel.locator('.catalog-course-placeholder')).toHaveCount(3);
+  await expect(carousel.locator('img')).toHaveCount(4);
+  await expect(carousel.locator('.catalog-course-placeholder')).toHaveCount(0);
   await page.evaluate(() => localStorage.setItem('mission-selection-recent-course:dummy-919876543295', 'slider-a'));
   await page.reload();
   await expect(recent.getByRole('heading', {name: firstTitle})).toBeVisible();
@@ -671,8 +673,8 @@ test('home course slider and device-local recent interest respect course availab
   await expect(page.locator('.course-overview h1')).toHaveText(firstTitle);
   await page.goto('/#home');
   await expect(recent.getByRole('heading', {name: firstTitle})).toBeVisible();
-  await swipeLeft(page, carousel, page.getByRole('button', {name: 'Show course 2 of 4: Second course'}));
-  const fourthDot = page.getByRole('button', {name: 'Show course 4 of 4: Fourth course'});
+  await swipeLeft(page, carousel, page.getByRole('button', {name: 'Show banner 2 of 4: Second course'}));
+  const fourthDot = page.getByRole('button', {name: 'Show banner 4 of 4: Fourth course'});
   const coverFrame = page.locator('.home-cover-slider');
   await expect(coverFrame.locator('.home-slider-dots')).toBeVisible();
   const coverBounds = await coverFrame.boundingBox();
@@ -683,7 +685,7 @@ test('home course slider and device-local recent interest respect course availab
   await expect(fourthDot).toHaveAttribute('aria-current', 'true');
   await carousel.focus();
   await page.keyboard.press('ArrowLeft');
-  await expect(page.getByRole('button', {name: 'Show course 3 of 4: Third course'}))
+  await expect(page.getByRole('button', {name: 'Show banner 3 of 4: Third course'}))
     .toHaveAttribute('aria-current', 'true');
   for (const width of [320, 360, 390, 1024]) {
     await page.setViewportSize({width, height: 800});
@@ -693,7 +695,7 @@ test('home course slider and device-local recent interest respect course availab
   }
   await page.setViewportSize({width: 320, height: 740});
   await fourthDot.click();
-  await carousel.getByRole('link', {name: 'View course: Fourth course'}).click();
+  await page.goto('/#course/slider-d');
   await expect(page).toHaveURL(/#course\/slider-d$/);
   await expect(page.getByRole('heading', {name: 'Fourth course'})).toBeVisible();
   await page.goto('/#home');
@@ -740,12 +742,12 @@ test('home course slider and device-local recent interest respect course availab
   purchases = [];
   visibleCourses = courses.map(course => course.id === 'slider-d' ? {...course, expired: true} : course);
   await page.reload();
-  await expect(carousel.locator('.home-course-slide')).toHaveCount(3);
+  await expect(carousel.locator('.home-course-slide')).toHaveCount(4);
   await expect(recentCards).toHaveCount(2);
   await expect(recent.getByRole('heading', {name: 'Fourth course'})).toHaveCount(0);
   visibleCourses = courses.filter(course => course.id !== 'slider-d');
   await page.reload();
-  await expect(carousel.locator('.home-course-slide')).toHaveCount(3);
+  await expect(carousel.locator('.home-course-slide')).toHaveCount(4);
   await expect(recentCards).toHaveCount(2);
   await expect(recent.getByRole('heading', {name: 'Fourth course'})).toHaveCount(0);
   visibleCourses = courses;
@@ -848,9 +850,34 @@ for (const width of [390, 1280]) {
       await expect(previous).toBeEnabled();
       await expect(page.getByRole('tab', {name: 'Science 1 question', exact: true})).toHaveAttribute('aria-selected', 'true');
       const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(`/tests/${id}/submit`));
-      page.once('dialog', dialog => dialog.accept());
+      const nativeDialogs = [];
+      page.on('dialog', async dialog => { nativeDialogs.push(dialog.type()); await dialog.dismiss(); });
       await page.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+      const confirmation = page.getByRole('dialog', {name: 'Ready to submit?'});
+      await expect(confirmation).toBeVisible();
+      await expect(confirmation).not.toContainText(/https?:\/\/|web\.app/);
+      await expect(confirmation.locator('.exam-confirm-summary strong')).toHaveText(['2', '1', '1']);
+      await expect(confirmation.getByRole('button', {name: 'Keep working'})).toBeFocused();
+      const dialogBox = await confirmation.boundingBox();
+      expect(dialogBox.x).toBeGreaterThanOrEqual(0);
+      expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(width);
+      expect(dialogBox.y).toBeGreaterThanOrEqual(0);
+      expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(900);
+      if (width === 390) {
+        await page.setViewportSize({width: 844, height: 390});
+        const rotatedBox = await confirmation.boundingBox();
+        expect(rotatedBox.y).toBeGreaterThanOrEqual(0);
+        expect(rotatedBox.y + rotatedBox.height).toBeLessThanOrEqual(390);
+        await page.setViewportSize({width, height: 900});
+      }
+      await confirmation.getByRole('button', {name: 'Keep working'}).click();
+      await expect(confirmation).toBeHidden();
+      await page.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+      await page.keyboard.press('Escape');
+      await expect(confirmation).toBeHidden();
+      await submitExam(page);
       expect((await submitted).postDataJSON()).toEqual({answers: [1, 0, null]});
+      expect(nativeDialogs).toEqual([]);
       await expect(page.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
       await expect(page.getByRole('img', {name: 'Score 1 out of 3 marks', exact: true})).toBeVisible();
     } finally {
@@ -871,19 +898,21 @@ test('exam navigation asks before submitting and protects browser back', async (
     await page.goto('/#free-tests');
     await page.locator('article').filter({hasText: 'Exit guard'}).getByRole('link', {name: 'Start Test'}).click();
     await page.locator('.exam-option').nth(1).click();
-    page.once('dialog', dialog => dialog.dismiss());
+    const confirmation = page.getByRole('dialog', {name: 'Submit before leaving?'});
     await page.getByRole('link', {name: 'Back to Free Test Series'}).click();
+    await confirmation.getByRole('button', {name: 'Keep working'}).click();
     await expect(page.getByRole('button', {name: 'Submit Exam'})).toBeVisible();
-    page.once('dialog', dialog => dialog.dismiss());
     await page.goBack();
+    await expect(confirmation).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.getByRole('button', {name: 'Submit Exam'})).toBeVisible();
     expect((await (await request.get('/api/progress', {headers: student})).json()).attempts
       .filter(attempt => attempt.test === id)).toHaveLength(0);
-    page.once('dialog', dialog => dialog.dismiss());
     await page.locator('.site-header').getByRole('link', {name: 'Notifications'}).click();
+    await confirmation.getByRole('button', {name: 'Keep working'}).click();
     await expect(page.getByRole('button', {name: 'Submit Exam'})).toBeVisible();
-    page.once('dialog', dialog => dialog.accept());
     await page.goBack();
+    await confirmation.getByRole('button', {name: 'Submit test', exact: true}).click();
     await expect(page.getByRole('heading', {name: 'Your Result'})).toBeVisible();
     await expect(page.getByRole('img', {name: 'Score 1 out of 1 marks'})).toBeVisible();
     await page.locator('.site-header').getByRole('link', {name: 'Notifications'}).click();
@@ -940,8 +969,7 @@ test('submitted results show correct, incorrect, and unanswered question details
       }
       if (index < 2) await page.getByRole('button', {name: 'Next'}).click();
     }
-    page.once('dialog', dialog => dialog.accept());
-    await page.getByRole('button', {name: 'Submit Exam'}).click();
+    await submitExam(page);
 
     await expect(page.getByRole('heading', {name: 'Question-by-question review'})).toBeVisible();
     const cards = page.locator('.question-review-card');
@@ -977,8 +1005,7 @@ test('a submitted attempt remains completed when the server omits review answers
       delete body.correctAnswers;
       await route.fulfill({response, json: body});
     });
-    page.once('dialog', dialog => dialog.accept());
-    await page.getByRole('button', {name: 'Submit Exam'}).click();
+    await submitExam(page);
     await expect(page.getByRole('heading', {name: 'Your Result'})).toBeVisible();
     await expect(page.locator('.question-review-unavailable')).toContainText('Your test was submitted and your score was saved');
     await expect(page.getByRole('button', {name: 'Submit Exam'})).toHaveCount(0);
@@ -1000,11 +1027,12 @@ test('mobile header back preserves the exam submission confirmation', async ({pa
     await page.goto('/#free-tests');
     await page.locator('article').filter({hasText: 'Mobile exit'}).getByRole('link', {name: 'Start Test'}).click();
     await page.locator('.exam-option').nth(1).click();
-    page.once('dialog', dialog => dialog.dismiss());
+    const confirmation = page.getByRole('dialog', {name: 'Submit before leaving?'});
     await page.locator('.site-header').getByRole('button', {name: 'Back to Free Test Series'}).click();
+    await confirmation.getByRole('button', {name: 'Keep working'}).click();
     await expect(page.getByRole('button', {name: 'Submit Exam'})).toBeVisible();
-    page.once('dialog', dialog => dialog.accept());
     await page.locator('.site-header').getByRole('button', {name: 'Back to Free Test Series'}).click();
+    await confirmation.getByRole('button', {name: 'Submit test', exact: true}).click();
     await expect(page.getByRole('heading', {name: 'Your Result'})).toBeVisible();
     await expect(page.getByRole('img', {name: 'Score 1 out of 1 marks'})).toBeVisible();
   } finally {
@@ -1044,7 +1072,10 @@ test('second background switch submits once and retries a failed submission', as
         await route.fulfill({status: 503, contentType: 'application/json', body: JSON.stringify({error: 'Test failure'})});
       } else await route.continue();
     });
+    await page.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
     await visibility('hidden');
+    await expect(page.getByRole('dialog')).toBeHidden();
     await expect(page.getByRole('button', {name: 'Retry Submission'})).toBeVisible();
     await expect(page.locator('.exam-option input').first()).toBeDisabled();
     await visibility('visible');
@@ -1531,8 +1562,7 @@ test('free tests reuse manual and imported questions and respect publication', a
     await expect(card).toContainText('1 question');
     await card.getByRole('link', {name: 'Start Test'}).click();
     await page.getByText('4', {exact: true}).click();
-    page.once('dialog', dialog => dialog.accept());
-    await page.getByRole('button', {name: 'Submit Exam'}).click();
+    await submitExam(page);
     await expect(page.getByRole('heading', {name: 'Your Result'})).toBeVisible();
     await expect(page.getByRole('img', {name: 'Score 1 out of 1 marks'})).toBeVisible();
     await page.getByRole('button', {name: 'Return to Free Test Series'}).click();
@@ -1976,8 +2006,7 @@ for (const [layout, width, sources] of [['mobile', 390, ['course', 'series']], [
       await signIn(student);
       await student.goto(`/#test/${courseId}/${testId}`);
       await student.getByRole('radio', {name: 'B 4', exact: true}).check();
-      student.once('dialog', dialog => dialog.accept());
-      await student.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+      await submitExam(student);
       await expect(student.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
       await expect(student.getByRole('button', {name: 'Download Question Paper', exact: true})).toHaveCount(0);
       await expect((await openListing('course')).getByRole('button', {name: 'Download Question Paper'})).toHaveCount(0);
@@ -2040,8 +2069,7 @@ for (const [layout, live, width] of [['mobile mock', false, 390], ['mobile live'
     await signIn(page);
     await page.goto(`/#test/free-tests/${id}`);
     await page.getByRole('radio', {name: 'B 4', exact: true}).check();
-    page.once('dialog', dialog => dialog.accept());
-    await page.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+    await submitExam(page);
     await expect(page.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
     const downloadResult = page.getByRole('button', {name: 'Download Result PDF', exact: true});
     for (let repeat = 0; repeat < 2; repeat++) {
@@ -2225,162 +2253,6 @@ test('admin reviews imported Gujarati questions, fixes missing answers, and publ
   await expect(damaged).not.toHaveClass(/needs-review/);
   await expect(damaged.getByLabel('Correct Answer')).toHaveValue('1');
   expect(JSON.parse(await json.inputValue())[0].reviewIssues).toBeUndefined();
-});
-
-for (const [layout, width, height] of [['desktop', 1280, 900], ['mobile', 390, 844]]) {
-  test(`Coming Soon real image lifecycle preserves Explore courses on ${layout}`, async ({page, context}) => {
-    test.setTimeout(120_000);
-    await page.setViewportSize({width, height});
-    await signIn(page, '99999 99999');
-    const learner = await context.browser().newContext({baseURL: 'http://127.0.0.1:3011', viewport: {width, height}});
-    const home = await learner.newPage();
-    await signIn(home);
-    const errors = [];
-    const failedRequests = [];
-    for (const browserPage of [page, home]) {
-      browserPage.on('pageerror', error => errors.push(error.message));
-      browserPage.on('console', message => {
-        if (message.type() === 'error') errors.push(message.text());
-      });
-      browserPage.on('requestfailed', request => {
-        if (request.failure()?.errorText !== 'net::ERR_ABORTED') {
-          failedRequests.push(`${request.failure()?.errorText} ${request.url()}`);
-        }
-      });
-      browserPage.on('response', response => {
-        if (response.status() >= 400) failedRequests.push(`${response.status()} ${response.url()}`);
-      });
-    }
-    const openAdmin = async () => {
-      await page.goto('/#admin');
-      await page.getByRole('button', {name: /Coming Soon Courses Upload or replace/}).click();
-      await expect(page.getByText('Loading image...', {exact: true})).toBeHidden();
-    };
-    const form = page.locator('.coming-soon-form');
-    const preview = form.getByRole('img', {name: 'Coming Soon course image'});
-    const carousel = home.getByRole('region', {name: 'Course covers'});
-    const coming = carousel.getByRole('group', {name: 'Coming Soon course', exact: true});
-    const loadedImage = async image => {
-      await expect.poll(() => image.evaluate(node => node.complete && node.naturalWidth > 0)).toBe(true);
-    };
-    const fits = async browserPage => {
-      expect(await browserPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    };
-    try {
-      await openAdmin();
-      if (await form.getByRole('button', {name: 'Remove Image'}).isVisible()) {
-        await form.getByRole('button', {name: 'Remove Image'}).click();
-        await expect(form.getByText('Course image removed from Explore courses.')).toBeVisible();
-      }
-      await expect(form.locator('.field')).toHaveCount(1);
-      await expect(form.getByLabel('Upload Course Image')).toHaveCount(1);
-      await expect(form.locator('input, select, textarea')).toHaveCount(1);
-      await expect(form.getByLabel('Upload Course Image')).not.toHaveAttribute('multiple');
-      await expect(preview).toHaveCount(0);
-      await home.goto('/#home');
-      await home.reload();
-      await expect(carousel.getByRole('link')).not.toHaveCount(0);
-      const courseLinks = await carousel.getByRole('link').evaluateAll(nodes => nodes.map(node => ({
-        href: node.getAttribute('href'), label: node.getAttribute('aria-label'),
-      })));
-      await expect(coming).toHaveCount(0);
-      await expect(home.locator('.home-discovery').getByText('Coming Soon', {exact: true})).toHaveCount(0);
-      await fits(page);
-      await fits(home);
-      let firstSource;
-      for (const [index, background] of ['#3254a0', '#df6920'].entries()) {
-        const buffer = await sharp({create: {width: 640, height: 360, channels: 3, background}}).png().toBuffer();
-        await page.bringToFront();
-        await form.getByLabel('Upload Course Image').setInputFiles({name: `course-${index}.png`, mimeType: 'image/png', buffer});
-        await form.getByRole('button', {name: 'Save Image'}).click();
-        await expect(form.getByText('Course image saved. It is now visible in Explore courses.')).toBeVisible();
-        await loadedImage(preview);
-        const source = await preview.getAttribute('src');
-        expect(source).toMatch(/^\/api\/publishing-images\/[a-f0-9]{64}$/);
-        if (index === 0) firstSource = source;
-        else expect(source).not.toBe(firstSource);
-        await page.reload();
-        await page.getByRole('button', {name: /Coming Soon Courses Upload or replace/}).click();
-        await expect(preview).toHaveAttribute('src', source);
-        await loadedImage(preview);
-        await home.bringToFront();
-        await home.goto('/#catalog');
-        await home.locator('#nav').getByRole('link', {name: 'Home', exact: true}).click();
-        await expect(coming).toHaveCount(1);
-        await expect(coming).toHaveAttribute('class', /home-course-slide/);
-        await home.getByRole('button', {name: /Show course \d+ of \d+: Coming Soon/}).click();
-        const image = coming.getByRole('img');
-        await expect(image).toHaveAttribute('src', source);
-        await loadedImage(image);
-        await expect(coming.getByRole('link')).toHaveCount(0);
-        expect(await carousel.getByRole('link').evaluateAll(nodes => nodes.map(node => ({
-          href: node.getAttribute('href'), label: node.getAttribute('aria-label'),
-        })))).toEqual(courseLinks);
-        await fits(page);
-        await fits(home);
-      }
-      await page.bringToFront();
-      await form.getByLabel('Upload Course Image').setInputFiles({name: 'unsupported.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a')});
-      await form.getByRole('button', {name: 'Save Image'}).click();
-      await expect(form.getByText('Choose JPEG, PNG, or WebP images no larger than 6 MB each.')).toBeVisible();
-      await form.getByLabel('Upload Course Image').setInputFiles({name: 'large.png', mimeType: 'image/png', buffer: Buffer.alloc(6 * 1024 * 1024 + 1)});
-      await form.getByRole('button', {name: 'Save Image'}).click();
-      await expect(form.getByText('Choose JPEG, PNG, or WebP images no larger than 6 MB each.')).toBeVisible();
-      await loadedImage(preview);
-      await form.getByRole('button', {name: 'Remove Image'}).click();
-      await expect(form.getByText('Course image removed from Explore courses.')).toBeVisible();
-      await expect(preview).toHaveCount(0);
-      await home.bringToFront();
-      await home.goto('/#catalog');
-      await home.locator('#nav').getByRole('link', {name: 'Home', exact: true}).click();
-      await expect(coming).toHaveCount(0);
-      await home.reload();
-      await expect(carousel.getByRole('link')).toHaveCount(courseLinks.length);
-      await expect(coming).toHaveCount(0);
-      await home.getByRole('button', {name: new RegExp(`Show course 1 of ${courseLinks.length}:`)}).click();
-      const firstCourse = carousel.getByRole('link').first();
-      await firstCourse.click();
-      await expect(home).toHaveURL(new RegExp(courseLinks[0].href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'));
-      await expect(home.getByRole('heading', {name: courseLinks[0].label.replace('View course: ', ''), exact: true})).toBeVisible();
-      await page.reload();
-      await page.getByRole('button', {name: /Coming Soon Courses Upload or replace/}).click();
-      await expect(preview).toHaveCount(0);
-      await expect(form.getByRole('button', {name: 'Remove Image'})).toBeHidden();
-      expect(errors).toEqual([]);
-      expect(failedRequests).toEqual([]);
-    } finally {
-      await learner.close();
-    }
-  });
-}
-
-test('Coming Soon reports unreadable image upload and keeps the saved preview until a successful retry', async ({page}) => {
-  await signIn(page, '99999 99999');
-  await page.goto('/#admin');
-  await page.getByRole('button', {name: /Coming Soon Courses Upload or replace/}).click();
-  const form = page.locator('.coming-soon-form');
-  const file = form.getByLabel('Upload Course Image');
-  const save = form.getByRole('button', {name: 'Save Image'});
-  const preview = form.getByRole('img', {name: 'Coming Soon course image'});
-  const buffer = await sharp({create: {width: 320, height: 180, channels: 3, background: '#234566'}}).png().toBuffer();
-  await file.setInputFiles({name: 'valid.png', mimeType: 'image/png', buffer});
-  await save.click();
-  await expect(form.getByText('Course image saved. It is now visible in Explore courses.')).toBeVisible();
-  const source = await preview.getAttribute('src');
-  await file.setInputFiles({name: 'unreadable.png', mimeType: 'image/png', buffer: Buffer.from('not an image')});
-  const rejected = page.waitForResponse(response => response.url().endsWith('/api/admin/publishing-images') && response.status() === 422);
-  await save.click();
-  await rejected;
-  await expect(form.getByText('This image could not be read or is larger than 24 megapixels.')).toBeVisible();
-  await expect(save).toBeEnabled();
-  await expect(file).toBeEnabled();
-  await expect(preview).toHaveAttribute('src', source);
-  await file.setInputFiles({name: 'retry.png', mimeType: 'image/png', buffer});
-  await save.click();
-  await expect(form.getByText('Course image saved. It is now visible in Explore courses.')).toBeVisible();
-  await expect(preview).toHaveAttribute('src', source);
-  await form.getByRole('button', {name: 'Remove Image'}).click();
-  await expect(form.getByText('Course image removed from Explore courses.')).toBeVisible();
 });
 
 test('admin can create and edit course details locally', async ({ page }) => {
@@ -2771,10 +2643,9 @@ test('Current Affairs supports imported mock and limited live tests in the date 
     await resourceCard.getByRole('link', {name: buttonName}).click();
     await expect(page.getByRole('heading', {name: resource.title})).toBeVisible();
     await page.locator('.exam-option').nth(1).click();
-    page.once('dialog', dialog => dialog.accept());
     const submissionResponse = page.waitForResponse(response =>
       response.url().endsWith(`/api/tests/${resource.test.id}/submit`) && response.request().method() === 'POST');
-    await page.getByRole('button', {name: 'Submit Exam'}).click();
+    await submitExam(page);
     const submission = await (await submissionResponse).json();
     await expect(page.getByRole('heading', {name: 'Your Result'})).toBeVisible();
     const headers = {Authorization: 'Bearer dummy:+919876543210'};

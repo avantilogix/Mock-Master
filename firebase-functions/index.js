@@ -15,6 +15,7 @@ import { sampleBookPdf, sampleCourses, sampleResources } from './sample-data.js'
 import { registerVideoFileRoute, registerVideoRoutes } from './chapter-videos.js';
 import { registerPublishedRoutes } from './published.js';
 import { comingSoonCourses, courseCutoff, expiryInput, publishingMedia, requireActive, visibleCourses } from './publishing-media.js';
+import {defaultHomeBanners, homeBanners} from './home-banners.js';
 import { sendPdfDownload } from './protected-pdf.js';
 import { currentAffairs } from './current-affairs.js';
 import { firebaseFreeMaterialWorkspace, freeMaterialFolders, registerWorkspaceRoutes } from './workspace-routes.js';
@@ -23,7 +24,7 @@ import { approvedCourseOrder, isPublicResourceTest, legacyCourseOrder } from './
 import { rankFirstAttempts } from './attempt-ranking.js';
 import {registerVisibilityRoutes, visibilityInput} from './visibility.js';
 import {courseAnalytics, emailInput} from './course-analytics.js';
-import {buildQuestionPaperPdf, buildResultPdf} from './result-pdf.js';
+import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from './result-pdf.js';
 import {courseTestView} from './course-test-view.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, firebaseCoupons, registerCouponAdmin} from './coupons.js';
 
@@ -364,6 +365,16 @@ function createApp() {
     read: async () => value(await comingSoonRef.get())?.image,
     save: image => comingSoonRef.set({ image }),
     remove: () => comingSoonRef.delete(),
+  });
+  const bannersRef = db.collection('settings').doc('home-banners');
+  const banners = homeBanners(api, {media, processDocument,
+    read: async () => (await bannersRef.get()).data()?.images ?? defaultHomeBanners,
+    update: change => db.runTransaction(async tx => {
+      const snapshot = await tx.get(bannersRef);
+      const images = change(snapshot.data()?.images ?? defaultHomeBanners);
+      tx.set(bannersRef, {images});
+      return images;
+    }),
   });
   const affairs = currentAffairs(api, { db, bucket, value, text, processDocument });
   registerVideoFileRoute(api, { db, bucket, value, requirePurchase, videoUser: async uid => {
@@ -1300,24 +1311,8 @@ function createApp() {
     }));
     const finalRows = rankFirstAttempts(entries.filter(result =>
       !selected.live || Date.parse(result.createdAt) <= Date.parse(selected.expiresAt)));
-    const pdf = await PDFDocument.create();
-    const regular = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-    let page = pdf.addPage([595,842]);
-    const blue=rgb(.03,.2,.42);
-    page.drawRectangle({x:36,y:785,width:523,height:30,color:blue});
-    page.drawText(`${selected.title.toUpperCase()} — RESULT BY MISSION SELECTION`,{x:47,y:795,size:12,font:bold,color:rgb(1,1,1)});
-    page.drawRectangle({x:36,y:750,width:523,height:25,color:rgb(.98,.71,.47)});
-    [['Rank',48],['Name',105],['Marks',500]].forEach(([label,x])=>page.drawText(label,{x,y:758,size:9,font:bold}));
-    let y=725;
-    finalRows.forEach((result,index)=>{
-      page.drawRectangle({x:36,y:y-8,width:523,height:24,color:index%2?rgb(1,1,1):rgb(.94,.98,.96),borderColor:rgb(.15,.25,.35),borderWidth:.35});
-      page.drawText(String(result.rank),{x:51,y,size:9,font:regular});
-      page.drawText(result.name,{x:105,y,size:9,font:regular});
-      page.drawText(`${result.score} / ${result.maxMarks||result.total||0}`,{x:480,y,size:9,font:bold});
-      y-=25;
-    });
-    page.drawText(`Generated ${new Date().toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST • Admin confidential`,{x:36,y:24,size:7,font:regular,color:rgb(.35,.4,.45)});
-    await sendPdfDownload(req, res, Buffer.from(await pdf.save()), `${selected.title}-results.pdf`,
+    const pdf = await processDocument(() => buildStudentResultsPdf(selected, finalRows));
+    await sendPdfDownload(req, res, pdf, `${selected.title}-results.pdf`,
       {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/admin/payments/:id/receipt.pdf', async (req, res) => {
@@ -1343,6 +1338,7 @@ function createApp() {
   });
   media.adminRoutes();
   comingSoon.adminRoutes();
+  banners.adminRoutes();
   registerVideoRoutes(api, { db, bucket, value, text, course, requirePurchase });
   registerPublishedRoutes(api, { db, bucket, value, text, byNewest, queryCollection, media, affairs });
   registerVisibilityRoutes(api, {update: async (type, id, isVisible) => {
