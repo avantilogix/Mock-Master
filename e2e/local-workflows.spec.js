@@ -791,6 +791,74 @@ test('notification bell is in the mobile header instead of quick access', async 
   expect(Math.abs((headingBox.y + headingBox.height / 2) - (backBox.y + backBox.height / 2))).toBeLessThan(8);
 });
 
+for (const width of [390, 1280]) {
+  test(`exam navigation uses top arrow-only controls and preserves answers at ${width}px`, async ({page, request}) => {
+    await page.setViewportSize({width, height: 900});
+    const admin = {Authorization: 'Bearer dummy:+919999999999'};
+    const created = await request.post('/api/admin/free-tests', {headers: admin, data: {
+      title: `Top arrows ${Date.now()} ${width}`,
+      questions: Array.from({length: 3}, (_, index) => ({
+        prompt: `Practice question ${index + 1}?`, options: ['First choice', 'Second choice'], answer: 1,
+        section: index === 2 ? 'Science' : 'Basics',
+      })),
+    }});
+    expect(created.status()).toBe(201);
+    const {id} = await created.json();
+    try {
+      await signIn(page);
+      await page.goto(`/#test/free-tests/${id}`);
+      const previous = page.getByRole('button', {name: 'Previous question', exact: true});
+      const next = page.getByRole('button', {name: 'Next question', exact: true});
+      const question = page.locator('#exam-question-panel');
+      await expect(previous).toBeDisabled();
+      await expect(next).toBeEnabled();
+      await expect(previous).toHaveText('');
+      await expect(next).toHaveText('');
+      await expect(previous.locator('use')).toHaveAttribute('href', /#back$/);
+      await expect(next.locator('use')).toHaveAttribute('href', /#arrow-right$/);
+      await expect(page.locator('.exam-actions .exam-nav-button')).toHaveCount(0);
+      const questionBox = await question.boundingBox();
+      for (const control of [previous, next]) {
+        const bounds = await control.boundingBox();
+        expect(bounds.y + bounds.height).toBeLessThanOrEqual(questionBox.y);
+        expect(bounds.width).toBeGreaterThanOrEqual(44);
+        expect(bounds.height).toBeGreaterThanOrEqual(44);
+        expect(bounds.x).toBeGreaterThanOrEqual(0);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+      }
+      const firstPrompt = await question.locator('h2').textContent();
+      const saved = page.waitForResponse(response => response.request().method() === 'PUT' &&
+        response.url().endsWith(`/tests/${id}/progress`) && response.ok());
+      await question.getByRole('radio').nth(1).check();
+      await saved;
+      const marked = page.waitForResponse(response => response.request().method() === 'PUT' &&
+        response.url().endsWith(`/tests/${id}/progress`) && response.ok());
+      await page.getByRole('button', {name: 'Mark for Review', exact: true}).click();
+      await marked;
+      await next.click();
+      await expect(question.locator('h2')).not.toHaveText(firstPrompt);
+      await previous.click();
+      await expect(question.locator('h2')).toHaveText(firstPrompt);
+      await expect(question.getByRole('radio').nth(1)).toBeChecked();
+      await expect(page.getByRole('button', {name: 'Unmark Review', exact: true})).toBeVisible();
+      await next.click();
+      await question.getByRole('radio').nth(0).check();
+      await next.click();
+      await expect(next).toBeDisabled();
+      await expect(previous).toBeEnabled();
+      await expect(page.getByRole('tab', {name: 'Science 1 question', exact: true})).toHaveAttribute('aria-selected', 'true');
+      const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(`/tests/${id}/submit`));
+      page.once('dialog', dialog => dialog.accept());
+      await page.getByRole('button', {name: 'Submit Exam', exact: true}).click();
+      expect((await submitted).postDataJSON()).toEqual({answers: [1, 0, null]});
+      await expect(page.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
+      await expect(page.getByRole('img', {name: 'Score 1 out of 3 marks', exact: true})).toBeVisible();
+    } finally {
+      await request.delete(`/api/admin/published/tests/${id}`, {headers: admin});
+    }
+  });
+}
+
 test('exam navigation asks before submitting and protects browser back', async ({page, request}) => {
   const admin = {Authorization: 'Bearer dummy:+919999999999'};
   const student = {Authorization: 'Bearer dummy:+919876543210'};

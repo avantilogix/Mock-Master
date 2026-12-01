@@ -67,6 +67,8 @@ Cloud Current Affairs video saving requires `firebase-media-cors.json` to be app
 
 Mock-test creation offers a **Create Section-Wise Mock** mode. Import a separate PDF, DOCX, or TXT question file for each subject section, then publish a 100- or 200-question mock (one mark per question). The app checks the combined question count before publishing. Students can switch between sections during the test and review section scores after submission.
 
+The exam's Previous/Next controls are arrow-only buttons above the question, with accessible labels and tooltips. Answers still save when selected; review marking and submission behavior are unchanged.
+
 Referral credits are shown as rupee credits at checkout. Students can apply any available balance to a course; partial use reduces the amount that must be paid by UPI/QR. Fully covered requests still require admin approval. Admin rejection restores reserved credits. Syllabus has its own student destination and no longer shares the Previous Year Questions route.
 
 ### Firebase phone sign-in

@@ -2,7 +2,7 @@ import {coverGallery} from './publishing-media.js';
 import {api} from './services.js';
 import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
 import {downloadMessage, downloadQuestionPaper, saveResultDownload, saveControl} from './saved-content.js?v=formatted-test-pdfs-v1';
-import {backLink, button, el, empty, heading, icon, idPart, link, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
+import {backLink, button, el, empty, heading, icon, iconAction, idPart, link, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
 
 const protectedGet = (ctx, path, image = false) => api(path, {ctx, auth: true, image});
 
@@ -108,12 +108,10 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
     const switchWarning = el('p', {class: 'exam-switch-warning', role: 'alert', hidden: ''});
     const retrySubmission = button('Retry Submission', 'secondary');
     retrySubmission.hidden = true;
-    const previous = button('← Previous', 'secondary exam-nav-button exam-prev-button');
-    const next = button('Next →', 'exam-nav-button exam-next-button');
-    previous.setAttribute('aria-label', 'Previous question');
-    previous.title = 'Previous question';
-    next.setAttribute('aria-label', 'Next question');
-    next.title = 'Next question';
+    const previous = iconAction(button('', 'secondary exam-nav-button exam-prev-button'), 'back', 'Previous question');
+    const next = iconAction(button('', 'exam-nav-button exam-next-button'), 'arrow-right', 'Next question');
+    const questionNavigation = el('nav', {class: 'exam-question-navigation', 'aria-label': 'Question navigation'},
+      previous, next);
     const mark = button('Mark for Review', 'secondary exam-mark-button');
     const submit = button('Submit Exam', 'exam-submit-button');
 
@@ -437,9 +435,9 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
       'Practice attempt · unlimited'), content);
     content.replaceChildren(switchWarning, subjectTabs, el('div', {class: 'exam-topbar'},
       scoringInfo, timer),
-      el('div', {class: 'exam-layout'}, questionArea,
+      el('div', {class: 'exam-layout'}, el('div', {class: 'exam-main'}, questionNavigation, questionArea),
         el('aside', {class: 'exam-sidebar'}, paletteHeading, counters, palette)),
-      el('div', {class: 'exam-actions'}, previous, next, mark, submit, retrySubmission), feedback);
+      el('div', {class: 'exam-actions'}, mark, submit, retrySubmission), feedback);
     renderQuestion();
     if (visibilityState.pending) {
       switchWarning.hidden = false;
