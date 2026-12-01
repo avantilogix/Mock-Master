@@ -1198,27 +1198,21 @@ function showManualPayment(target, ctx, session, course, path, action) {
           el('dt', {}, 'UPI reference'), el('dd', {}, order.reference)), refresh, feedback));
       return;
     }
-    if (!payment.configured && credits * 100 < amount) {
-      target.replaceChildren(el('div', {class: 'payment-status'},
-        el('p', {class: 'muted'}, order?.status === 'rejected' ? 'Rejected' : 'Not Purchased'),
-        order?.status === 'rejected' ? el('p', {class: 'rejection'}, order.reviewNote || 'Check the payment and submit again.') : null,
-        el('h2', {}, 'Payments Are Being Configured'),
-        el('p', {}, 'UPI details are not available yet. Contact support before making a payment.'),
-        link('Contact Support', '#support', 'button secondary')));
-      return;
-    }
+    let quote = {amount, originalAmount: amount, discountAmount: 0, creditsUsed: 0, couponCode: '', qr: ''};
+    let selectedMethod = '';
     const methodButtons = el('div', {class: 'payment-methods', role: 'group', 'aria-label': 'Choose a payment method'});
     const methodPanel = el('div');
     const renderMethod = method => {
+      selectedMethod = method;
       methodButtons.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.method === method)));
       if (method === 'upi') {
         methodPanel.replaceChildren(el('div', {class: 'upi-details'},
           el('span', {}, 'UPI ID'), el('strong', {}, payment.upiId), el('small', {}, `Payee: ${payment.payeeName}`)));
       } else {
-        methodPanel.replaceChildren(el('div', {class: 'qr-card'}, el('img', {src: payment.qr,
+        methodPanel.replaceChildren(el('div', {class: 'qr-card'}, el('img', {src: quote.qr || payment.qr,
           alt: `Payment QR for ${payment.payeeName || 'Mission Selection'}`, width: '220', height: '220'}),
           el('strong', {}, payment.payeeName || 'Mission Selection'),
-          el('small', {}, 'Scan using your UPI application')));
+          el('small', {}, `Scan and pay ${priceText(quote.amount)} using your UPI application`)));
       }
     };
     const methods = [];
@@ -1234,30 +1228,79 @@ function showManualPayment(target, ctx, session, course, path, action) {
     }
     const reference = upiReference(el('input', {required: '', maxlength: '80', autocomplete: 'off', placeholder: 'Example: 418276930125'}));
     const useCredits = el('input', {type: 'checkbox'});
-    if (!payment.configured) {
-      useCredits.checked = true;
-      useCredits.disabled = true;
-    }
+    if (!payment.configured && credits > 0) useCredits.checked = true;
     const creditPanel = credits > 0 ? el('label', {class: 'credit-option'},
       useCredits, el('span', {}, `Use available credits: ₹${credits}`)) : null;
     const note = el('textarea', {rows: '2', maxlength: '500', placeholder: 'Optional note from your payment app'});
     const submit = button('Submit for Admin Approval', null, 'submit');
     const feedback = status();
     const amountMessage = el('p', {class: 'due-amount'});
+    const payTitle = el('h2', {}, `Pay ${priceText(amount)}`);
+    const breakdown = el('dl', {class: 'coupon-totals', 'aria-live': 'polite'});
+    const coupon = el('input', {maxlength: '30', autocomplete: 'off', placeholder: 'Enter coupon code', 'aria-label': 'Coupon code'});
+    const apply = button('Apply', 'secondary');
+    const remove = button('Remove coupon', 'secondary');
+    remove.hidden = true;
+    const couponFeedback = status();
+    const couponPanel = el('section', {class: 'checkout-coupon', 'aria-label': 'Course coupon'},
+      el('strong', {}, 'Have a coupon?'),
+      el('p', {class: 'muted'}, 'Unlock a little extra savings on your next step.'),
+      el('div', {class: 'coupon-entry'}, coupon, apply), remove, couponFeedback,
+      el('small', {class: 'muted'}, 'One use per student. Availability is confirmed again when you submit payment.'));
     const updateAmount = () => {
-      const due = Math.max(0, amount - (useCredits.checked ? Math.min(credits, Math.ceil(amount / 100)) * 100 : 0));
+      const due = quote.amount;
       amountMessage.textContent = `Amount to pay: ${priceText(due)}`;
+      payTitle.textContent = `Pay ${priceText(due)}`;
+      breakdown.replaceChildren(el('dt', {}, 'Course price'), el('dd', {}, priceText(quote.originalAmount)),
+        el('dt', {}, quote.couponCode ? `Coupon · ${quote.couponCode}` : 'Coupon savings'),
+        el('dd', {class: 'coupon-saving'}, `− ${priceText(quote.discountAmount)}`),
+        el('dt', {}, 'Referral credits'), el('dd', {}, `− ${priceText(quote.creditsUsed * 100)}`));
       reference.required = due > 0;
       reference.closest('.field').hidden = due === 0;
+      remove.hidden = !quote.couponCode;
+      coupon.value = quote.couponCode;
+      submit.disabled = due > 0 && !payment.configured;
+      paymentGrid.hidden = due === 0;
+      if (selectedMethod) renderMethod(selectedMethod);
     };
-    useCredits.addEventListener('change', updateAmount);
-    const form = el('form', {class: 'payment-proof'}, creditPanel, amountMessage,
+    let quoting = false;
+    let quoteValid = false;
+    const refreshQuote = async code => {
+      if (quoting) return;
+      quoting = true;
+      paymentGrid.hidden = true;
+      submit.disabled = apply.disabled = remove.disabled = useCredits.disabled = true;
+      quoteValid = false;
+      try {
+        quote = await api(`${path}/checkout`, {ctx, auth: true, method: 'POST',
+          json: {couponCode: code, useCredits: useCredits.checked}});
+        quoteValid = true;
+        updateAmount();
+        say(couponFeedback, quote.couponCode ? `${quote.couponCode} applied. You save ${priceText(quote.discountAmount)}!` : '');
+      } finally {
+        quoting = false;
+        remove.hidden = quoteValid && !quote.couponCode;
+        apply.disabled = remove.disabled = useCredits.disabled = false;
+        submit.disabled = !quoteValid || (quote.amount > 0 && !payment.configured);
+      }
+    };
+    apply.addEventListener('click', () => run(apply, couponFeedback,
+      async () => {
+        const code = textValue(coupon, 'Coupon code');
+        await refreshQuote(code);
+      }, 'Checking…'));
+    remove.addEventListener('click', () => run(remove, couponFeedback, () => refreshQuote(''), 'Removing…'));
+    useCredits.addEventListener('change', () => run(useCredits, couponFeedback,
+      () => refreshQuote(quote.couponCode), 'Updating…'));
+    const form = el('form', {class: 'payment-proof'}, creditPanel, breakdown, amountMessage,
       field('UPI Transaction Reference', reference, 'Copy the reference shown after your payment succeeds.'),
       field('Payment Note (optional)', note), submit, feedback);
     bindForm(form, submit, feedback, async () => {
+      if (quoting || !quoteValid) throw new Error('Apply or remove the coupon to confirm the amount before submitting.');
       const result = await api(`${path}/payment`, {ctx, auth: true, method: 'POST',
         json: {reference: reference.required ? textValue(reference, 'UPI transaction reference') : reference.value.trim(),
-          note: note.value.trim(), useCredits: useCredits.checked}});
+          note: note.value.trim(), useCredits: useCredits.checked, couponCode: quote.couponCode,
+          expectedAmount: quote.amount}});
       if (result.status === 'approved') {
         await action.refreshProfile(session);
         action.purchased(course.title);
@@ -1265,23 +1308,25 @@ function showManualPayment(target, ctx, session, course, path, action) {
       }
       showManualPayment(target, ctx, session, course, path, action);
     }, 'Submitting payment…');
+    const paymentGrid = el('div', {class: 'payment-grid'},
+      el('div', {class: 'payment-choice'}, methodButtons, methodPanel),
+      el('div', {class: 'payment-instructions'}, el('h3', {}, 'After Paying'),
+        el('ol', {}, el('li', {}, 'Keep the successful payment screen or SMS.'),
+          el('li', {}, 'Copy its transaction reference.'), el('li', {}, 'Submit the reference below for admin approval.')),
+        order?.status === 'rejected' ? el('div', {class: 'rejection', role: 'alert'},
+          el('strong', {}, 'Payment Not Approved'), el('p', {}, order.reviewNote || 'Check the payment and submit again.')) : null));
     target.replaceChildren(el('div', {class: 'manual-payment'},
       el('div', {class: 'payment-steps'}, el('span', {}, '1'),
-        el('div', {}, el('h2', {}, `Pay ${priceText(amount)}`),
+        el('div', {}, payTitle,
           !order ? el('p', {class: 'muted'}, 'Not Purchased') : null,
           el('p', {class: 'muted'}, order?.status === 'rejected' ? 'Rejected' : 'Payment Pending'),
           el('p', {class: 'muted'}, payment.configured ? `Use your preferred UPI app to pay ${payment.payeeName}.` :
-            'Your available credits cover this course. Submit the request for admin approval.'))),
-      el('div', {class: 'payment-grid'},
-        el('div', {class: 'payment-choice'}, methodButtons, methodPanel),
-        el('div', {class: 'payment-instructions'}, el('h3', {}, 'After Paying'),
-          el('ol', {}, el('li', {}, 'Keep the successful payment screen or SMS.'),
-            el('li', {}, 'Copy its transaction reference.'), el('li', {}, 'Submit the reference below for admin approval.')),
-          order?.status === 'rejected' ? el('div', {class: 'rejection', role: 'alert'},
-            el('strong', {}, 'Payment Not Approved'), el('p', {}, order.reviewNote || 'Check the payment and submit again.')) : null)),
+            'Payments are being configured. A coupon or credits must cover the full amount to submit.'))),
+      couponPanel,
+      paymentGrid,
       el('div', {class: 'payment-form-panel'}, el('span', {}, '2'),
         el('div', {}, el('h3', {}, 'Submit Payment Proof'), form))));
     if (methods.length) renderMethod(methods[0]);
-    updateAmount();
+    await refreshQuote('');
   });
 }

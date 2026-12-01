@@ -15,6 +15,13 @@ export function openDatabase(path) {
       id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, course TEXT NOT NULL REFERENCES courses,
       amount INTEGER NOT NULL, payment TEXT UNIQUE, UNIQUE (uid, course)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS coupons (
+      code TEXT PRIMARY KEY, data TEXT NOT NULL, used_count INTEGER NOT NULL DEFAULT 0 CHECK(used_count>=0)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS coupon_redemptions (
+      code TEXT NOT NULL REFERENCES coupons, uid TEXT NOT NULL REFERENCES students,
+      order_id TEXT NOT NULL UNIQUE, PRIMARY KEY(code,uid)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS tests (
       id TEXT PRIMARY KEY, course TEXT NOT NULL REFERENCES courses, title TEXT NOT NULL,
       questions TEXT NOT NULL
@@ -160,6 +167,8 @@ export function openDatabase(path) {
     if (!columns.has('created_at')) db.exec(`ALTER TABLE ${table} ADD COLUMN created_at TEXT NOT NULL DEFAULT ''`);
   }
   const orderColumns = new Set(db.prepare('PRAGMA table_info(orders)').all().map(column => column.name));
+  if (!orderColumns.has('coupon_code')) db.exec("ALTER TABLE orders ADD COLUMN coupon_code TEXT NOT NULL DEFAULT ''");
+  if (!orderColumns.has('discount_amount')) db.exec('ALTER TABLE orders ADD COLUMN discount_amount INTEGER NOT NULL DEFAULT 0');
   if (!orderColumns.has('credits_used')) db.exec('ALTER TABLE orders ADD COLUMN credits_used INTEGER NOT NULL DEFAULT 0');
   if (!orderColumns.has('original_amount')) db.exec('ALTER TABLE orders ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
   const studentColumns = new Set(db.prepare('PRAGMA table_info(students)').all().map(column => column.name));

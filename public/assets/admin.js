@@ -4,13 +4,14 @@ import {visibilitySelect} from './visibility.js';
 import {courseAnalyticsPanel} from './course-analytics.js';
 import {publishedManager, weekdays} from './admin-manage.js?v=merge-resolved-v1';
 import {freeMaterialsAdmin} from './free-materials.js';
+import {couponAdmin} from './coupons.js';
 import {adminContentForm} from './reports.js?v=refresh-icons-v3';
 import {coverPicker} from './publishing-media.js';
 import {importQuestionReview, manualQuestions} from './manual-questions.js?v=bilingual-import-v1';
 import {subjectQuestionManager} from './question-sections.js?v=subject-import-label-v1';
 import {questionData} from './question-data.js';
 import {maxVideoBytes, uploadChapterVideo, videoAccept, videoType} from './chapter-upload.js';
-import {bindForm, button, el, entries, field, fieldError, formatDate, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=download-icon-controls-v1';
+import {bindForm, button, el, entries, field, fieldError, formatDate, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, status, textValue, validate} from './ui.js?v=download-icon-controls-v1';
 
 const pdfAccept = '.pdf,application/pdf';
 
@@ -271,6 +272,9 @@ export function showAdmin(main, ctx, folderTarget = null) {
       const initials = request.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
       if (receipt) receipt.classList.add('payment-receipt-action');
       const requestDetails = el('div', {class: 'payment-request-content'},
+        request.couponCode ? el('p', {class: 'coupon-saving'},
+          `Coupon ${request.couponCode} · Discount ${new Intl.NumberFormat('en-IN',
+            {style: 'currency', currency: 'INR'}).format(request.discountAmount / 100)}`) : null,
         el('dl', {class: 'payment-summary'}, el('dt', {}, 'UPI Reference'), el('dd', {}, request.reference),
           el('dt', {}, 'Submitted (IST)'), el('dd', {}, request.submittedAt ? formatDate(request.submittedAt) : 'Unavailable')),
         request.note ? el('p', {class: 'muted'}, request.note) : null,
@@ -625,6 +629,9 @@ export function showAdmin(main, ctx, folderTarget = null) {
   loadStudents();
 
   const example = JSON.stringify([{prompt: 'What is 2 + 2?', options: ['3', '4'], answer: 1}], null, 2);
+  let currentTestStep = 1;
+  let testWizardBusy = false;
+  let testWizardJobs = 0;
   const creationMethod = el('select', {},
     el('option', {value: 'existing'}, 'Import File / Questions (JSON)'),
     el('option', {value: 'manual'}, 'Create Test Manually'),
@@ -647,18 +654,29 @@ export function showAdmin(main, ctx, folderTarget = null) {
     const format = file?.name.split('.').pop().toLowerCase();
     if (!file || !['pdf', 'docx', 'txt'].includes(format)) throw new Error('Choose a PDF, DOCX, or TXT file.');
     const original = editor.value;
-    const result = await post(`/admin/import?format=${format}`, {binary: file});
-    if (!Array.isArray(result?.questions) || !result.questions.length) throw new Error('No questions were found. Try a different file or enter questions manually.');
-    if (editor.value !== original) throw new Error('The JSON draft changed during import. Import again when you are ready to replace it.');
-    editor.value = JSON.stringify(result.questions, null, 2);
-    editor.dispatchEvent(new Event('input', {bubbles: true}));
-    const pending = result.questions.filter(question => question.reviewIssues?.length).length;
-    say(importStatus, `Imported ${result.questions.length} questions. ${pending ? `${pending} highlighted questions need review.` :
-      'Review the questions below before publishing.'}`);
+    setTestWizardBusy(true);
+    try {
+      const result = await post(`/admin/import?format=${format}`, {binary: file});
+      if (!Array.isArray(result?.questions) || !result.questions.length) throw new Error('No questions were found. Try a different file or enter questions manually.');
+      if (editor.value !== original) throw new Error('The JSON draft changed during import. Import again when you are ready to replace it.');
+      editor.value = JSON.stringify(result.questions, null, 2);
+      editor.dispatchEvent(new Event('input', {bubbles: true}));
+      const pending = result.questions.filter(question => question.reviewIssues?.length).length;
+      const message = `Imported ${result.questions.length} questions. ${pending ? `${pending} highlighted questions need review.` :
+        'Review the questions below before publishing.'}`;
+      say(importStatus, message);
+      say(testStatus, message);
+      showTestStep(3);
+    } finally { setTestWizardBusy(false); }
   }, 'Importing questions…');
 
-  const subjectManager = subjectQuestionManager(editor, (file, format) =>
-    post(`/admin/import?format=${format}`, {binary: file}));
+  const subjectManager = subjectQuestionManager(editor, async (file, format) => {
+    setTestWizardBusy(true);
+    try { return await post(`/admin/import?format=${format}`, {binary: file}); }
+    finally { setTestWizardBusy(false); }
+  });
+  const subjectImportLabel = el('summary', {}, 'Import separate files by subject (optional)');
+  const subjectImport = el('details', {class: 'test-subject-import'}, subjectImportLabel, subjectManager.node);
   const [testCourse, testField] = courseField();
   let freeTestMode = false;
   if (folderTarget) testCourse.disabled = true;
@@ -699,8 +717,11 @@ export function showAdmin(main, ctx, folderTarget = null) {
   updateTestType();
   const jsonField = field('Questions (JSON)', editor,
     'Enter an array of objects with prompt, options, and answer. The first option is answer 0.');
+  const jsonDraft = el('details', {class: 'test-json-draft'}, el('summary', {}, 'Advanced: Questions (JSON)'), jsonField);
   const importSection = el('section', {class: 'publish-test-import'},
     el('h3', {}, 'Import Questions (optional)'), importForm);
+  const manualImportHint = el('p', {class: 'test-wizard-hint'},
+    'No file is needed for manual creation. Continue to Review to add and edit your questions.');
   const updateCreationMethod = () => {
     const isManual = creationMethod.value === 'manual';
     const isSectionWise = creationMethod.value === 'sectionwise';
@@ -709,9 +730,14 @@ export function showAdmin(main, ctx, folderTarget = null) {
     manual.node.hidden = manual.node.disabled = !isManual;
     review.node.hidden = review.node.disabled = isManual;
     jsonField.hidden = editor.disabled = isManual || isSectionWise;
+    jsonDraft.hidden = isManual || isSectionWise;
     subjectManager.node.hidden = isManual;
+    subjectImport.hidden = isManual;
+    subjectImport.open = isSectionWise;
+    subjectImportLabel.textContent = isSectionWise ? 'Import subject sections' : 'Import separate files by subject (optional)';
     subjectManager.node.querySelectorAll('input, button').forEach(control => { control.disabled = isManual; });
     importSection.hidden = isManual || isSectionWise;
+    manualImportHint.hidden = !isManual;
     importFile.disabled = importButton.disabled = isManual;
     sectionWiseSizeField.hidden = !isSectionWise;
     negativeMark.max = isSectionWise ? '1' : '5';
@@ -720,21 +746,37 @@ export function showAdmin(main, ctx, folderTarget = null) {
   creationMethod.addEventListener('change', updateCreationMethod);
   updateCreationMethod();
   const testStatus = status();
-  const testFields = el('fieldset', {class: 'upload-fields publish-test-fields'}, testField, field('Test Title', testTitle),
-    testTypeField, field('Test Visibility', testVisibility), liveFields,
+  const typeStep = el('section', {class: 'test-wizard-step', 'data-test-step': '1'}, testTypeField, sectionWiseSizeField);
+  const importStep = el('section', {class: 'test-wizard-step', 'data-test-step': '2'}, manualImportHint, subjectImport);
+  const reviewStep = el('section', {class: 'test-wizard-step', 'data-test-step': '3'}, review.node, jsonDraft, manual.node);
+  const finalSummary = el('p', {class: 'test-wizard-summary'});
+  const finalStep = el('section', {class: 'test-wizard-step', 'data-test-step': '4'}, finalSummary,
+    testField, field('Test Title', testTitle), field('Test Visibility', testVisibility), liveFields,
     field('Duration (minutes)', durationMinutes, 'Used for every attempt.'),
     field('Marks Per Correct Answer', marksPerQuestion),
     field('Negative Mark Per Wrong Answer', negativeMark),
-    el('label', {class: 'choice'}, questionPaperDownload, 'Enable Question Paper Download after first completed attempt'),
-    sectionWiseSizeField, subjectManager.node, review.node, jsonField, manual.node);
+    el('label', {class: 'choice'}, questionPaperDownload, 'Enable Question Paper Download after first completed attempt'));
+  const testFields = el('fieldset', {class: 'upload-fields publish-test-fields'}, typeStep, importStep, reviewStep, finalStep);
   const testForm = el('form', {class: 'publish-test-form'}, testFields, publish, testStatus);
-  bindForm(testForm, publish, testStatus, async () => {
+  const draftQuestions = () => {
     const sectionWise = creationMethod.value === 'sectionwise';
     const questions = questionData(creationMethod.value === 'manual' ? JSON.stringify(manual.values()) : editor.value);
     if (sectionWise && questions.length !== Number(sectionWiseSize.value)) {
       throw new Error(`This ${sectionWiseSize.value}-mark mock needs exactly ${sectionWiseSize.value} imported questions across its sections. Current total: ${questions.length}.`);
     }
+    return questions;
+  };
+  testForm.addEventListener('submit', event => {
+    if (currentTestStep !== 4 || testWizardBusy) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  });
+  bindForm(testForm, publish, testStatus, async () => {
+    const sectionWise = creationMethod.value === 'sectionwise';
+    const questions = draftQuestions();
     testFields.disabled = creationMethod.disabled = importButton.disabled = true;
+    setTestWizardBusy(true);
     try {
       await post(freeTestMode ? '/admin/free-tests' : `/admin/courses/${idPart(testCourse.value)}/tests`, {json: {
         title: textValue(testTitle, 'Test title'), questions, isVisible: testVisibility.value === 'show',
@@ -755,18 +797,90 @@ export function showAdmin(main, ctx, folderTarget = null) {
       updateTestType();
       if (freeTestMode) manager.reload();
       say(testStatus, 'Test published.');
+      showTestStep(1);
     } finally {
       testFields.disabled = creationMethod.disabled = false;
       updateCreationMethod();
+      setTestWizardBusy(false);
     }
   }, 'Publishing test…');
   const folderNotice = folderTarget ? el('p', {}, 'Publishing into the selected test folder. ',
     link('Return to Course Workspace', `#admin-course/${idPart(folderTarget.courseId)}`)) : null;
+  const stepLabels = ['Select Type', 'Import File', 'Review', 'Final'];
+  const stepDescriptions = [
+    'Choose how to create your test and whether it is a mock or live test.',
+    'Choose your file, then click Import. Selecting a file does not import it.',
+    'Check the questions, choices and correct answers. Resolve any highlighted warnings.',
+    'Complete the test details and settings, then publish when you are ready.',
+  ];
+  const stepTitle = el('h3', {class: 'test-wizard-title', tabindex: '-1'});
+  const stepDescription = el('p', {class: 'muted test-wizard-description'});
+  const stepButtons = stepLabels.map((label, index) => {
+    const control = button('', 'secondary test-wizard-indicator');
+    control.setAttribute('aria-label', `Step ${index + 1}: ${label}`);
+    control.append(el('span', {class: 'test-wizard-number', 'aria-hidden': 'true'}, String(index + 1)),
+      el('span', {}, label));
+    control.addEventListener('click', () => showTestStep(index + 1));
+    return control;
+  });
+  const stepper = el('ol', {class: 'test-wizard-progress', 'aria-label': 'Test creation progress'},
+    stepButtons.map(control => el('li', {}, control)));
+  const creationField = field('Test Creation Method', creationMethod);
+  const importContainer = el('div', {}, importSection);
+  const backStep = button('Back', 'secondary');
+  const nextStep = button('Continue to Import File');
+  backStep.addEventListener('click', () => {
+    say(testStatus, '');
+    showTestStep(currentTestStep - 1);
+  });
+  nextStep.addEventListener('click', () => run(nextStep, testStatus, async () => {
+    if (currentTestStep === 3) {
+      if (!validate(reviewStep)) {
+        if (editor.getAttribute('aria-invalid') === 'true' && !jsonDraft.hidden) jsonDraft.open = true;
+        throw new Error('Please correct the fields highlighted in red.');
+      }
+      const questions = draftQuestions();
+      finalSummary.textContent = `${questions.length} ${questions.length === 1 ? 'question' : 'questions'} ready · ${creationMethod.value === 'sectionwise' ?
+        'Section-wise mock' : testType.selectedOptions[0].textContent}`;
+    }
+    say(testStatus, '');
+    showTestStep(currentTestStep + 1);
+  }, ''));
+  const wizardNavigation = el('div', {class: 'test-wizard-navigation'}, backStep, nextStep);
+  const updateTestWizardControls = () => {
+    backStep.disabled = testWizardBusy || currentTestStep === 1;
+    nextStep.disabled = testWizardBusy;
+    stepButtons.forEach((control, index) => { control.disabled = testWizardBusy || index + 1 > currentTestStep; });
+  };
+  function setTestWizardBusy(busy) {
+    testWizardJobs += busy ? 1 : -1;
+    testWizardBusy = testWizardJobs > 0;
+    updateTestWizardControls();
+  }
+  function showTestStep(step, focus = true) {
+    currentTestStep = step;
+    [typeStep, importStep, reviewStep, finalStep].forEach((section, index) => { section.hidden = index + 1 !== step; });
+    creationField.hidden = step !== 1;
+    importContainer.hidden = step !== 2;
+    publish.hidden = step !== 4;
+    backStep.hidden = step === 1;
+    nextStep.hidden = step === 4;
+    nextStep.textContent = `Continue to ${stepLabels[step] || 'Final'}`;
+    stepButtons.forEach((control, index) => {
+      if (index + 1 === step) control.setAttribute('aria-current', 'step');
+      else control.removeAttribute('aria-current');
+      control.classList.toggle('is-complete', index + 1 < step);
+    });
+    stepTitle.textContent = `Step ${step} · ${stepLabels[step - 1]}`;
+    stepDescription.textContent = step === 2 && creationMethod.value === 'manual' ?
+      'No import is required. Continue to Review to write your questions manually.' : stepDescriptions[step - 1];
+    updateTestWizardControls();
+    if (focus) stepTitle.focus();
+  }
   const publishPanel = panel('Publish a Test',
-    folderNotice,
-    field('Test Creation Method', creationMethod), importSection,
-    el('section', {class: 'publish-test-review'}, el('h3', {}, 'Review, Edit, and Publish'), testForm));
+    folderNotice, stepper, stepTitle, stepDescription, creationField, importContainer, testForm, wizardNavigation);
   publishPanel.classList.add('publish-test-panel');
+  showTestStep(1, false);
   main.append(publishPanel);
 
   const [bookCourse, bookField] = courseField();
@@ -911,6 +1025,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const workspace = el('div', {class: 'admin-workspace'});
   const menu = el('div', {class: 'admin-area-grid'});
   const freeMaterials = freeMaterialsAdmin(ctx);
+  const coupons = couponAdmin(ctx);
   const courseAnalytics = courseAnalyticsPanel(ctx);
   const openList = ({label, managerType, list, add, addLabel, onOpen}) => {
     if (!list) return;
@@ -928,7 +1043,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
       'aria-label': `Filter ${label}`, hidden: ''});
     search.addEventListener('input', () => {
       const term = search.value.trim().toLowerCase();
-      workspace.querySelectorAll('.manage-item, .payment-request, .student-control, .timetable-card, .entries > li').forEach(row => {
+      workspace.querySelectorAll('.manage-item, .payment-request, .student-control, .timetable-card, .entries > li, .coupon-card').forEach(row => {
         row.hidden = Boolean(term) && !row.textContent.toLowerCase().includes(term);
       });
       workspace.querySelectorAll('.admin-payment-group').forEach(group => {
@@ -1011,6 +1126,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
       open: () => openList({label: 'Learning Resources', managerType: 'resources', list: manager.node, add: findPanel('Publish Learning Resources'), addLabel: 'Add Resource'})},
     {label: 'Course Payments', description: 'Approve or reject course payment requests', icon: 'wallet',
       open: () => openList({label: 'Course Payments', list: findPanel('Payment Approvals')})},
+    {label: 'Coupons', description: 'Timed discounts and student redemption limits', icon: 'wallet',
+      open: () => openList({label: 'Coupons', list: coupons.node, onOpen: coupons.reload})},
     {label: 'E-Books', description: 'Upload and price protected PDF books', icon: 'ebook',
       open: () => openList({label: 'E-Books', list: ebooks, add: findPanel('E-Books'), addLabel: 'Add E-Book'})},
     {label: 'Physical Books', description: 'Inventory and published book list', icon: 'book-stack',
@@ -1031,7 +1148,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const showOverview = () => {
     const groups = [
       ['Learning', ['Courses', 'Coming Soon Courses', 'Mock Tests', 'Free Test Series', 'Study Materials', 'Free Study Material', 'Learning Resources']],
-      ['Commerce', ['Course Payments', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders', 'Payment Settings']],
+      ['Commerce', ['Course Payments', 'Coupons', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders', 'Payment Settings']],
       ['Operations', ['YouTube Videos', 'Timetable', 'Students', 'Support', 'Social Links']],
     ];
     menu.replaceChildren(...groups.map(([label, names]) => el('section', {class: 'admin-area-group'},

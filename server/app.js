@@ -21,6 +21,7 @@ import { freeMaterialFolders } from '../firebase-functions/workspace-routes.js';
 import { registerVisibilityRoutes, visibilityInput } from '../firebase-functions/visibility.js';
 import {courseAnalytics, emailInput} from '../firebase-functions/course-analytics.js';
 import {buildQuestionPaperPdf, buildResultPdf} from '../firebase-functions/result-pdf.js';
+import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, registerCouponAdmin, sqliteCoupons} from '../firebase-functions/coupons.js';
 
 function text(value, label, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(422, `${label} is required (maximum ${max} characters).`);
@@ -82,6 +83,10 @@ async function buildReceiptPdf({student, order, course}) {
   page.drawText(`Method  UPI / Manual Approval`,{x:38,y:425,size:10,font:regular});
   page.drawText(`Transaction  ${order.transaction_ref || order.transactionRef || '—'}`,{x:38,y:402,size:10,font:regular});
   page.drawText('Status  APPROVED',{x:38,y:379,size:10,font:bold,color:rgb(.05,.45,.28)});
+  if (order.coupon_code) {
+    page.drawText(`Coupon ${order.coupon_code} | Discount INR ${(order.discount_amount / 100).toFixed(2)}`,
+      {x:38,y:350,size:10,font:regular,color:muted});
+  }
   page.drawRectangle({x:0,y:0,width:595,height:48,color:blue});
   page.drawText('Mission Selection • Secure course access',{x:38,y:19,size:8,font:regular,color:rgb(1,1,1)});
   return Buffer.from(await pdf.save());
@@ -118,6 +123,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const coupons = sqliteCoupons(db);
   function transaction(work) {
     db.exec('BEGIN');
     try {
@@ -435,16 +441,25 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     const credits = one('SELECT credits FROM referrals WHERE uid=?', req.user.uid)?.credits || 0;
     res.json({ amount: price, credits, payment: { ...runtimePayment(), qr: `/api/courses/${id}/payment-qr` }, order });
   });
+  api.post('/courses/:id/checkout', paymentLimit, async (req, res) => {
+    const course = courseForSale(req.params.id);
+    if (owns(req.user.uid, course.id)) fail(409, 'You already own this course.');
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
+    const discount = code ? couponDiscount(coupons.get(code), coupons.used(code, req.user.uid), course.price) : 0;
+    const credits = one('SELECT credits FROM referrals WHERE uid=?', req.user.uid)?.credits || 0;
+    const totals = checkoutAmounts(course.price, discount, credits, req.body?.useCredits);
+    const payment = runtimePayment();
+    const uri = totals.amount > 0 && payment.upiId && payment.method !== 'qr' ?
+      upiPaymentUri(payment, totals.amount, `Mission Selection ${course.title}`) : '';
+    const qr = uri ? `data:image/svg+xml;base64,${Buffer.from(await QRCode.toString(uri, {type: 'svg', margin: 1})).toString('base64')}` : '';
+    res.json({...totals, couponCode: code, qr});
+  });
   api.post('/courses/:id/payment', paymentLimit, (req, res) => {
     const { id, price } = courseForSale(req.params.id);
     const { uid } = req.user;
     if (owns(uid, id)) fail(409, 'You already own this course.');
-    const referral = one('SELECT credits FROM referrals WHERE uid=?', uid);
-    const creditsUsed = req.body?.useCredits === true ? Math.min(Number(referral?.credits || 0), Math.ceil(price / 100)) : 0;
-    const amountDue = Math.max(0, price - creditsUsed * 100);
-    if (amountDue > 0 && !runtimePayment().configured) fail(503, 'Payment details are not configured.');
     const reference = paymentReference(req.body?.reference);
-    if (amountDue > 0 && !reference) fail(422, 'Enter a valid UPI transaction reference (4–80 characters).');
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
     if (typeof req.body?.note !== 'undefined' && (typeof req.body.note !== 'string' || req.body.note.length > 500)) {
       fail(422, 'Payment note must be 500 characters or fewer.');
     }
@@ -455,20 +470,30 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       return res.status(409).json({ error: 'A payment request is already waiting for admin review.' });
     }
     const orderId = existing?.id || randomUUID();
+    let totals;
     transaction(() => {
+      const referral = one('SELECT credits FROM referrals WHERE uid=?', uid);
+      const discount = code ? couponDiscount(coupons.get(code), coupons.used(code, uid), price) : 0;
+      totals = checkoutAmounts(price, discount, Number(referral?.credits || 0), req.body?.useCredits);
+      const {amount: amountDue, creditsUsed} = totals;
+      checkQuotedAmount(req.body?.expectedAmount, amountDue);
+      if (amountDue > 0 && !runtimePayment().configured) fail(503, 'Payment details are not configured.');
+      if (amountDue > 0 && !reference) fail(422, 'Enter a valid UPI transaction reference (4–80 characters).');
       if (creditsUsed) run('UPDATE referrals SET credits=credits-? WHERE uid=? AND credits>=?', creditsUsed, uid, creditsUsed);
-      run(`INSERT INTO orders (id, uid, course, amount, original_amount, credits_used, payment_status,
+      if (code) coupons.reserve(code, uid, orderId);
+      run(`INSERT INTO orders (id, uid, course, amount, original_amount, credits_used, coupon_code, discount_amount, payment_status,
         transaction_ref, payment_note, submitted_at, payment)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (uid, course) DO UPDATE SET amount=excluded.amount, original_amount=excluded.original_amount,
-          credits_used=excluded.credits_used, payment=excluded.payment, payment_status=excluded.payment_status,
+          credits_used=excluded.credits_used, coupon_code=excluded.coupon_code, discount_amount=excluded.discount_amount,
+          payment=excluded.payment, payment_status=excluded.payment_status,
           transaction_ref=excluded.transaction_ref, payment_note=excluded.payment_note, submitted_at=excluded.submitted_at,
           review_note='', reviewed_at='', reviewed_by=''`,
-      orderId, uid, id, amountDue, price, creditsUsed, 'pending',
-        reference || 'CREDITS', note, submittedAt, null);
+      orderId, uid, id, amountDue, price, creditsUsed, code, discount, 'pending',
+        reference || (code ? 'COUPON' : 'CREDITS'), note, submittedAt, null);
     });
-    res.status(201).json({ id: orderId, amount: amountDue, creditsUsed,
-      status: 'pending', reference: reference || 'CREDITS', submittedAt });
+    res.status(201).json({id: orderId, ...totals, couponCode: code,
+      status: 'pending', reference: reference || (code ? 'COUPON' : 'CREDITS'), submittedAt});
   });
   api.get('/ebooks/:id/payment', (req, res) => {
     const book = one('SELECT id, title, price FROM ebooks WHERE id=? AND archived=0', req.params.id);
@@ -971,6 +996,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
   });
 
   api.use('/admin', admin);
+  registerCouponAdmin(api, coupons);
   media.adminRoutes();
   comingSoon.adminRoutes();
   api.get('/admin/courses', (req, res) => res.json(all(`SELECT id, title, description, price,
@@ -1492,7 +1518,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     res.status(201).json({ id, size });
   });
   api.get('/admin/payments', (req, res) => {
-    const courses = all(`SELECT o.id, o.amount,
+    const courses = all(`SELECT o.id, o.amount, o.original_amount AS originalAmount,
+      o.coupon_code AS couponCode, o.discount_amount AS discountAmount, o.credits_used AS creditsUsed,
       CASE WHEN o.transaction_ref='' AND o.payment_status='pending' THEN COALESCE(o.payment, '') ELSE o.transaction_ref END AS reference, o.payment_note AS note,
       o.payment_status AS status, o.submitted_at AS submittedAt, o.review_note AS reviewNote,
       COALESCE(NULLIF(s.name, ''), 'Student') AS name, s.phone, c.title AS course, 'course' AS type
@@ -1530,6 +1557,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     const reviewNote = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
     if (!reviewNote || reviewNote.length > 500) fail(422, 'Enter a rejection reason (maximum 500 characters).');
     transaction(() => {
+      if (courseOrder) coupons.release(order.id);
       if (order.credits_used) run('UPDATE referrals SET credits=credits+? WHERE uid=?',
         order.credits_used, order.uid);
       run(`UPDATE ${courseOrder ? 'orders' : 'ebook_orders'} SET payment=${courseOrder ? 'NULL' : "''"}, payment_status='rejected',

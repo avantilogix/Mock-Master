@@ -1409,7 +1409,8 @@ test('free tests reuse manual and imported questions and respect publication', a
     await page.getByRole('button', {name: 'Add Free Test'}).click();
     const form = page.locator('.publish-test-panel');
     await form.getByLabel('Test Creation Method').selectOption('manual');
-    await form.getByLabel('Test Title').fill(manualTitle);
+    await form.getByRole('button', {name: 'Continue to Import File', exact: true}).click();
+    await form.getByRole('button', {name: 'Continue to Review', exact: true}).click();
     const manual = form.locator('.manual-questions:not(.imported-question-review)');
     await manual.getByLabel('Question Text').fill('What is 2 + 2?');
     await manual.getByLabel('Option A', {exact: true}).fill('3');
@@ -1417,6 +1418,8 @@ test('free tests reuse manual and imported questions and respect publication', a
     await manual.getByLabel('Option C', {exact: true}).fill('5');
     await manual.getByLabel('Option D', {exact: true}).fill('6');
     await manual.getByLabel('Correct Answer').selectOption('1');
+    await form.getByRole('button', {name: 'Continue to Final', exact: true}).click();
+    await form.getByLabel('Test Title').fill(manualTitle);
     await form.getByRole('button', {name: 'Publish Test'}).click();
     const manualCard = page.locator('.manage-item').filter({hasText: manualTitle});
     await expect(manualCard).toBeVisible();
@@ -1435,13 +1438,15 @@ test('free tests reuse manual and imported questions and respect publication', a
     await expect(page.locator('.manage-item').filter({hasText: `${manualTitle} edited`})).toBeVisible();
 
     await form.getByLabel('Test Creation Method').selectOption('existing');
-    await form.getByLabel('Test Title').fill(importTitle);
+    await form.getByRole('button', {name: 'Continue to Import File', exact: true}).click();
     await form.getByLabel('Question File', {exact: false}).first().setInputFiles({
       name: 'questions.txt', mimeType: 'text/plain',
       buffer: Buffer.from('1. What is 2 + 2?\nA. 3\nB. 4\nAnswer: B'),
     });
     await form.locator('.publish-test-import').getByRole('button', {name: 'Import', exact: true}).click();
-    await expect(form.locator('.publish-test-import')).toContainText('Imported 1 questions');
+    await expect(form.locator('.test-wizard-title')).toContainText('Step 3');
+    await form.getByRole('button', {name: 'Continue to Final', exact: true}).click();
+    await form.getByLabel('Test Title').fill(importTitle);
     await form.getByRole('button', {name: 'Publish Test'}).click();
     await expect(page.locator('.manage-item').filter({hasText: importTitle})).toBeVisible();
 
@@ -2072,6 +2077,7 @@ test('admin reviews imported Gujarati questions, fixes missing answers, and publ
   await page.getByRole('button', {name: /Mock Tests/}).first().click();
   await page.getByRole('button', {name: 'Add Mock Test'}).click();
   const panel = page.locator('.publish-test-panel');
+  await panel.getByRole('button', {name: 'Continue to Import File', exact: true}).click();
   const file = `પ્રશ્ન ૧. ગુજરાતની રાજધાની કઈ છે?
 (A) અમદાવાદ (B) ગાંધીનગર
 જવાબ: (B) ગાંધીનગર
@@ -2081,7 +2087,7 @@ test('admin reviews imported Gujarati questions, fixes missing answers, and publ
     name: 'gujarati-questions.txt', mimeType: 'text/plain', buffer: Buffer.from(file),
   });
   await panel.locator('.publish-test-import').getByRole('button', {name: 'Import', exact: true}).click();
-  await expect(panel.getByText('Imported 2 questions. 1 highlighted questions need review.')).toBeVisible();
+  await expect(panel.locator('.publish-test-form').getByText('Imported 2 questions. 1 highlighted questions need review.')).toBeVisible();
   const review = panel.locator('.imported-question-review');
   await expect(review.locator('.imported-question')).toHaveCount(2);
   const missing = review.locator('.imported-question').nth(1);
@@ -2090,6 +2096,9 @@ test('admin reviews imported Gujarati questions, fixes missing answers, and publ
   const json = panel.getByLabel('Questions (JSON)', {exact: false});
   const pending = JSON.parse(await json.inputValue());
   expect(pending[1].answer).toBeNull();
+  await panel.getByRole('button', {name: 'Continue to Final', exact: true}).click();
+  await expect(panel.locator('.test-wizard-title')).toContainText('Step 3');
+  await expect(panel.getByRole('button', {name: 'Publish Test', exact: true})).toBeHidden();
   const headers = {Authorization: 'Bearer dummy:+919999999999'};
   const blocked = await request.post('/api/admin/courses/sample-bank-exam/tests', {
     headers, data: {title: 'Must not publish', questions: pending},
@@ -2101,6 +2110,7 @@ test('admin reviews imported Gujarati questions, fixes missing answers, and publ
   const resolved = JSON.parse(await json.inputValue());
   expect(resolved.map(question => question.answer)).toEqual([1, 1]);
   expect(resolved[1].reviewIssues).toBeUndefined();
+  await panel.getByRole('button', {name: 'Continue to Final', exact: true}).click();
   await panel.getByLabel('Course', {exact: false}).first().selectOption('sample-bank-exam');
   const title = `Reviewed Gujarati mock ${Date.now()}`;
   await panel.getByLabel('Test Title').fill(title);
@@ -2110,6 +2120,8 @@ test('admin reviews imported Gujarati questions, fixes missing answers, and publ
   expect(published.tests.some(test => test.title === title && test.questions.length === 2)).toBe(true);
 
   await panel.getByLabel('Test Creation Method').selectOption('manual');
+  await panel.getByRole('button', {name: 'Continue to Import File', exact: true}).click();
+  await panel.getByRole('button', {name: 'Continue to Review', exact: true}).click();
   const manual = panel.locator('.manual-questions:not(.imported-question-review)');
   await expect(manual).toBeVisible();
   await manual.getByLabel('Question Text').fill('Manual draft remains independent?');
@@ -2118,13 +2130,17 @@ test('admin reviews imported Gujarati questions, fixes missing answers, and publ
   await manual.getByLabel('Correct Answer').selectOption('1');
   await manual.getByRole('button', {name: 'Remove option a', exact: true}).click();
   await expect(manual.getByLabel('Correct Answer')).toHaveValue('0');
+  await panel.getByRole('button', {name: 'Step 1: Select Type', exact: true}).click();
   await panel.getByLabel('Test Creation Method').selectOption('sectionwise');
+  await panel.getByRole('button', {name: 'Continue to Import File', exact: true}).click();
   const section = panel.locator('.subject-question-card').first();
   await section.getByLabel('Question File').setInputFiles({
     name: 'review.txt', mimeType: 'text/plain',
     buffer: Buffer.from('1. Repair \u0000 text?\n(A) One\n(C) Two\nAnswer: C'),
   });
   await section.getByRole('button', {name: /Import questions for/}).click();
+  await expect(section).toContainText('questions imported into');
+  await panel.getByRole('button', {name: 'Continue to Review', exact: true}).click();
   const damaged = review.locator('.imported-question').first();
   await expect(damaged).toHaveClass(/needs-review/);
   await expect(damaged.getByText(/Unreadable characters/)).toBeVisible();

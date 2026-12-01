@@ -25,6 +25,7 @@ import {registerVisibilityRoutes, visibilityInput} from './visibility.js';
 import {courseAnalytics, emailInput} from './course-analytics.js';
 import {buildQuestionPaperPdf, buildResultPdf} from './result-pdf.js';
 import {courseTestView} from './course-test-view.js';
+import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, firebaseCoupons, registerCouponAdmin} from './coupons.js';
 
 initializeApp();
 
@@ -92,6 +93,10 @@ async function buildReceiptPdf({student,order,course}) {
   page.drawText('Method  UPI / Manual Approval',{x:38,y:425,size:10,font:regular});
   page.drawText(`Transaction  ${order.transactionRef||'—'}`,{x:38,y:402,size:10,font:regular});
   page.drawText('Status  APPROVED',{x:38,y:379,size:10,font:bold,color:rgb(.05,.45,.28)});
+  if (order.couponCode) {
+    page.drawText(`Coupon ${order.couponCode} | Discount INR ${(order.discountAmount / 100).toFixed(2)}`,
+      {x:38,y:350,size:10,font:regular,color:muted});
+  }
   page.drawRectangle({x:0,y:0,width:595,height:48,color:blue});
   return Buffer.from(await pdf.save());
 }
@@ -199,6 +204,7 @@ function createApp() {
   });
   const authLimit = limit(120);
   const paymentLimit = limit(20);
+  const coupons = firebaseCoupons(db, value);
   const demoLimit = limit(60);
   let documentJobs = 0;
   async function processDocument(operation) {
@@ -637,11 +643,26 @@ function createApp() {
       } : null,
     });
   });
+  api.post('/courses/:id/checkout', paymentLimit, async (req, res) => {
+    const course = await courseForSale(req.params.id);
+    requireActive(course);
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
+    const redemption = code ? await coupons.read(code, req.user.uid) : null;
+    const discount = code ? couponDiscount(redemption.coupon, redemption.used, course.price) : 0;
+    const referral = value(await db.collection('referrals').doc(req.user.uid).get());
+    const totals = checkoutAmounts(course.price, discount, Number(referral?.credits || 0), req.body?.useCredits);
+    const payment = await paymentDetails();
+    const uri = totals.amount > 0 && payment.upiId && payment.method !== 'qr' ?
+      upiPaymentUri(payment, totals.amount, `Mission Selection ${course.title}`) : '';
+    const qr = uri ? `data:image/svg+xml;base64,${Buffer.from(await QRCode.toString(uri, {type: 'svg', margin: 1})).toString('base64')}` : '';
+    res.json({...totals, couponCode: code, qr});
+  });
   api.post('/courses/:id/payment', paymentLimit, async (req, res) => {
     const selected = await courseForSale(req.params.id);
     requireActive(selected);
     const { id } = selected;
     const { uid } = req.user;
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
     const details = await paymentDetails();
     if (typeof req.body?.note !== 'undefined' && (typeof req.body.note !== 'string' || req.body.note.length > 500)) {
       fail(422, 'Payment note must be 500 characters or fewer.');
@@ -673,23 +694,28 @@ function createApp() {
       if (existing?.paymentStatus === 'pending' || legacyCourseOrder(existing)) {
         throw Object.assign(new Error('A payment request is already waiting for admin review.'), { status: 409 });
       }
-      const creditsUsed = req.body?.useCredits === true ?
-        Math.min(Number(referral?.credits || 0), Math.ceil(price / 100)) : 0;
-      const amountDue = Math.max(0, price - creditsUsed * 100);
+      const redemption = code ? await coupons.read(code, uid, transaction) : null;
+      const discount = code ? couponDiscount(redemption.coupon, redemption.used, price) : 0;
+      const totals = checkoutAmounts(price, discount, Number(referral?.credits || 0), req.body?.useCredits);
+      const {amount: amountDue, creditsUsed} = totals;
+      checkQuotedAmount(req.body?.expectedAmount, amountDue);
       const reference = paymentReference(req.body?.reference);
       if (amountDue > 0 && !details.configured) fail(503, 'Payment details are not configured.');
       if (amountDue > 0 && !reference) fail(422, 'Enter a valid UPI transaction reference (4–80 characters).');
       if (creditsUsed) transaction.update(referralRef, { credits: Number(referral.credits) - creditsUsed });
+      if (code) coupons.reserve(transaction, code, uid, currentOrderRef.id, redemption.coupon);
       result = {
-        id: currentOrderRef.id, amount: amountDue, creditsUsed,
+        id: currentOrderRef.id, ...totals, couponCode: code,
         status: 'pending',
-        reference: reference || 'CREDITS', submittedAt,
+        reference: reference || (code ? 'COUPON' : 'CREDITS'), submittedAt,
       };
       transaction.set(currentOrderRef, {
         uid,
         course: id,
         amount: amountDue,
         originalAmount: price,
+        couponCode: code,
+        discountAmount: discount,
         creditsUsed,
         payment: '',
         paymentStatus: result.status,
@@ -1223,6 +1249,7 @@ function createApp() {
   api.get('/books/:id/download', () => fail(403, 'Save this book inside the app instead.'));
 
   api.use('/admin', admin);
+  registerCouponAdmin(api, coupons);
   api.get('/admin/courses', async (req, res) => {
     res.json((await queryCollection('courses')).filter(item => !item.publicLearning &&
       (!item.archived || req.query.includeArchived === '1'))
@@ -1979,6 +2006,10 @@ function createApp() {
       return {
         id: order.id,
         amount: order.amount,
+        originalAmount: order.originalAmount,
+        couponCode: order.couponCode,
+        discountAmount: order.discountAmount,
+        creditsUsed: order.creditsUsed,
         reference: order.transactionRef || (legacyCourseOrder(order) ? order.payment : ''),
         note: order.paymentNote,
         status: legacyCourseOrder(order) ? 'pending' : order.paymentStatus,
@@ -2046,11 +2077,13 @@ function createApp() {
       if (!order) fail(404, 'Payment request not found.');
       if (!['pending', 'approved'].includes(order.paymentStatus) &&
           !(ref.path === orderRef.path && legacyCourseOrder(order))) fail(409, 'This payment was already rejected.');
+      const reservation = await coupons.readRelease(transaction, order);
       const referralRef = order.creditsUsed ? db.collection('referrals').doc(order.uid) : null;
       if (referralRef) {
         const referral = value(await transaction.get(referralRef));
         transaction.set(referralRef, { credits: Number(referral?.credits || 0) + order.creditsUsed }, { merge: true });
       }
+      coupons.release(transaction, reservation);
       transaction.update(ref, {
         payment: '',
         paymentStatus: 'rejected',
