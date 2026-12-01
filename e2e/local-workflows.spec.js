@@ -67,9 +67,12 @@ async function swipeLeft(page, target, expectedDot) {
   await touch.detach();
 }
 
-test('startup splash shows the logo briefly and clears for sign-in and navigation', async ({page}) => {
+test('startup splash waits only for authentication and clears for sign-in and navigation', async ({page}) => {
   await page.setViewportSize({width: 320, height: 740});
   await page.emulateMedia({reducedMotion: 'reduce'});
+  let releaseAuth;
+  const ready = new Promise(resolve => { releaseAuth = resolve; });
+  await page.route('**/api/config', async route => { await ready; await route.continue(); });
   await page.goto('/#signin', {waitUntil: 'domcontentloaded'});
   const splash = page.getByRole('status', {name: 'Opening Mission Selection'});
   const logo = splash.getByRole('img', {name: 'Mission Selection logo'});
@@ -80,13 +83,8 @@ test('startup splash shows the logo briefly and clears for sign-in and navigatio
   const bounds = await logo.boundingBox();
   expect(bounds.x).toBeGreaterThanOrEqual(0);
   expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
-  await splash.evaluate(element => {
-    const animation = element.getAnimations()[0];
-    animation.pause();
-    animation.currentTime = 800;
-  });
-  await expect(splash).toBeVisible();
-  await splash.evaluate(element => { element.getAnimations()[0].currentTime = 1000; });
+  releaseAuth();
+  await expect(page.getByLabel('Mobile Number')).toBeVisible();
   await expect(splash).toBeHidden();
   await page.getByLabel('Mobile Number').fill('98765 43210');
   await page.getByRole('checkbox', {name: 'CCE'}).check();
@@ -98,12 +96,54 @@ test('startup splash shows the logo briefly and clears for sign-in and navigatio
   await expect(page).toHaveURL(/#notifications$/);
   await expect(splash).toBeHidden();
   await page.reload({waitUntil: 'domcontentloaded'});
-  await expect(splash).toBeVisible();
   await expect(splash).toBeHidden({timeout: 5000});
   await expect(page.getByRole('heading', {name: 'Notifications'})).toBeVisible();
 });
 
+test('startup authentication failure dismisses the logo and allows sign-in initialization retry', async ({page}) => {
+  let first = true;
+  await page.route('**/api/config', route => {
+    if (!first) return route.continue();
+    first = false;
+    return route.fulfill({status: 503, json: {error: 'Temporarily unavailable'}});
+  });
+  await page.goto('/');
+  await expect(page.getByRole('status', {name: 'Opening Mission Selection'})).toBeHidden();
+  await expect(page.getByText('Phone sign-in could not load.', {exact: true})).toBeVisible();
+  await page.getByRole('button', {name: 'Retry Sign-In', exact: true}).click();
+  await expect(page.getByLabel('Mobile Number')).toBeVisible();
+  await expect(page.getByText('Phone sign-in could not load.', {exact: true})).toHaveCount(0);
+});
+
 for (const [role, phone] of [['student', '98765 43210'], ['admin', '99999 99999']]) {
+  test(`cold mobile Home startup stays within 1500 ms for ${role}`, async ({page, context}) => {
+    await page.setViewportSize({width: 390, height: 844});
+    await context.addInitScript(phone => {
+      localStorage.setItem('mission-selection-dummy-phone', `+91${phone.replace(/\s/g, '')}`);
+      const observer = new MutationObserver(() => {
+        if (document.body && !document.body.classList.contains('app-starting') &&
+            document.querySelector('#main[data-page="home"] .shortcut-grid')) {
+          observer.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(() => performance.mark('home-visible')));
+        }
+      });
+      observer.observe(document, {subtree: true, childList: true, attributes: true});
+    }, phone);
+    const mobile = await context.newCDPSession(page);
+    await mobile.send('Network.enable');
+    await mobile.send('Network.emulateNetworkConditions', {
+      offline: false, latency: 100, downloadThroughput: 1_250_000, uploadThroughput: 625_000,
+    });
+    await mobile.send('Emulation.setCPUThrottlingRate', {rate: 4});
+    await page.goto('/', {waitUntil: 'domcontentloaded'});
+    await expect(page.getByRole('heading', {name: 'Quick Access', exact: true})).toBeVisible();
+    await expect(page.getByRole('status', {name: 'Opening Mission Selection'})).toBeHidden();
+    await expect.poll(() => page.evaluate(() => performance.getEntriesByName('home-visible').length)).toBe(1);
+    const elapsed = await page.evaluate(() => performance.getEntriesByName('home-visible')[0].startTime);
+    expect(elapsed, `${role} Home visible after ${Math.round(elapsed)} ms`).toBeLessThanOrEqual(1500);
+    console.log(`${role} cold Home startup: ${Math.round(elapsed)} ms (100 ms RTT, 10 Mbps, 4x CPU slowdown)`);
+  });
+
   test(`mobile app launch opens Home for ${role} after sign-in and session restoration`, async ({page}) => {
     await page.setViewportSize({width: 390, height: 844});
     await signIn(page, phone);
@@ -118,7 +158,30 @@ for (const [role, phone] of [['student', '98765 43210'], ['admin', '99999 99999'
       await nav.getByRole('link', {name: 'Downloads', exact: true}).click();
       await expect(page).toHaveURL(/#downloads$/);
     }
-    await page.goto('/');
+    let releaseAuth;
+    let releaseProfile;
+    const authReady = new Promise(resolve => { releaseAuth = resolve; });
+    const profileReady = new Promise(resolve => { releaseProfile = resolve; });
+    await page.route('**/api/config', async route => { await authReady; await route.continue(); });
+    await page.route('**/api/me', async route => { await profileReady; await route.continue(); });
+    try {
+      await page.goto('/', {waitUntil: 'domcontentloaded'});
+      const splash = page.getByRole('status', {name: 'Opening Mission Selection'});
+      await expect.poll(() => page.evaluate(() => performance.now())).toBeGreaterThan(1200);
+      await expect(splash).toBeVisible();
+      await expect(page.locator('.auth-layout')).toHaveCount(0);
+      const loadingProfile = page.waitForRequest(request => request.url().endsWith('/api/me'));
+      releaseAuth();
+      await loadingProfile;
+      await expect(splash).toBeVisible();
+      await expect(page.locator('.auth-layout')).toHaveCount(0);
+      await expect(page.getByText(/Preparing.*sign.in|Preparing your account|You’re signed in/i)).toHaveCount(0);
+      releaseProfile();
+      await expect(splash).toBeHidden();
+    } finally {
+      releaseAuth();
+      releaseProfile();
+    }
     await expect(page).toHaveURL(/#home$/);
     await expect(page.getByRole('heading', {name: 'Quick Access', exact: true})).toBeVisible();
     await expect(nav.getByRole('link', {name: 'Home', exact: true})).toHaveAttribute('aria-current', 'page');
@@ -128,6 +191,34 @@ for (const [role, phone] of [['student', '98765 43210'], ['admin', '99999 99999'
     await expect(page.getByRole('heading', {name: 'All courses', exact: true})).toBeVisible();
   });
 }
+
+test('deferred page errors are visible and can be retried', async ({page}) => {
+  let fail = true;
+  await page.route('**/assets/admin.js?*', route => fail ?
+    route.fulfill({status: 503, body: 'Temporarily unavailable'}) : route.continue());
+  await signIn(page, '99999 99999');
+  await page.locator('#nav').getByRole('link', {name: 'Admin', exact: true}).click();
+  await expect(page.getByText('Something went wrong. Please try again.', {exact: true})).toBeVisible();
+  fail = false;
+  await page.getByRole('button', {name: 'Try Again', exact: true}).click();
+  await expect(page.getByRole('button', {name: /^Courses Course list/})).toBeVisible();
+});
+
+test('leaving a deferred page before it loads does not replace Home later', async ({page}) => {
+  await signIn(page);
+  let release;
+  const ready = new Promise(resolve => { release = resolve; });
+  await page.route('**/assets/engagement.js?*', async route => { await ready; await route.continue(); });
+  const requested = page.waitForRequest(request => request.url().includes('/assets/engagement.js?'));
+  await page.getByRole('link', {name: /YouTube Videos Watch focused lessons/}).click();
+  await requested;
+  await page.locator('#nav').getByRole('link', {name: 'Home', exact: true}).click();
+  release();
+  await page.evaluate(() => import('/assets/engagement.js?v=page-navigation-v1').then(() => null));
+  await expect(page.locator('#main')).toHaveAttribute('data-page', 'home');
+  await expect(page.getByRole('heading', {name: 'Quick Access', exact: true})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'YouTube videos', exact: true})).toHaveCount(0);
+});
 
 test('navigation requires sign-in and About uses the application logo', async ({page}) => {
   await page.setViewportSize({width: 390, height: 800});
@@ -1732,6 +1823,29 @@ test('locked course tabs keep their labels on one line on mobile', async ({page}
   }
 });
 
+test('unpurchased course content and tests stay locked for admins in the learner view', async ({page}) => {
+  await page.route('**/api/me', async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({response, json: {...await response.json(), purchases: []}});
+  });
+  let protectedRequests = 0;
+  await page.route('**/api/courses/sample-bank-exam', route => {
+    protectedRequests++;
+    return route.continue();
+  });
+  await signIn(page, '99999 99999');
+  await page.goto('/#course/sample-bank-exam');
+  await expect(page.getByRole('button', {name: 'Buy Now', exact: true})).toBeVisible();
+  await page.getByRole('tab', {name: 'Content - locked', exact: true}).click();
+  await expect(page.locator('.course-content .course-locked-folder')).toBeVisible();
+  await page.getByRole('tab', {name: 'Test - locked', exact: true}).click();
+  await expect(page.locator('.course-test-panel .course-locked-folder')).toBeVisible();
+  expect(protectedRequests).toBe(0);
+  await page.locator('#nav').getByRole('link', {name: 'Admin', exact: true}).click();
+  await expect(page.getByRole('button', {name: /^Courses Course list/})).toBeVisible();
+});
+
 test('dummy student sign-in and protected course access', async ({ page, request }) => {
   await signIn(page);
   await page.goto('/#catalog');
@@ -2402,6 +2516,14 @@ test('admin can create, edit and delete course content folders locally', async (
   const content = await (await request.get('/api/courses/sample-bank-exam', {headers})).json();
   expect(content.books.find(item => item.title === bookName).chapter).toBe('');
   expect(content.videos.find(item => item.title === videoName).chapter).toBe('');
+  const learnerPhone = `98768${String(suffix).slice(-5)}`;
+  const payment = await request.post('/api/courses/sample-bank-exam/payment', {
+    headers: {Authorization: `Bearer dummy:+91${learnerPhone}`}, data: {reference: `FOLDER${suffix}`},
+  });
+  expect(payment.status()).toBe(201);
+  const {id: paymentId} = await payment.json();
+  expect((await request.post(`/api/admin/payments/${paymentId}/approve`, {headers})).status()).toBe(204);
+  await signIn(page, learnerPhone);
   await page.goto('/#course/sample-bank-exam');
   await page.getByRole('tab', {name: 'Content'}).click();
   for (const name of [parentName, editedName, childName]) {
@@ -2413,6 +2535,7 @@ test('admin can create, edit and delete course content folders locally', async (
   await expect(page.getByRole('button', {name: /Open chapter Chapter 1/})).toHaveCount(0);
   await page.getByRole('button', {name: 'Open chapter Chapter Two', exact: false}).click();
   await expect(page.getByRole('link', {name: `Open PDF ${chapterBook}`})).toBeVisible();
+  await signIn(page, '99999 99999');
   await page.goto('/#admin-course/sample-bank-exam');
 
   page.once('dialog', dialog => dialog.dismiss());

@@ -1,15 +1,6 @@
-import {showAdmin} from './admin.js?v=home-banners-v1';
-import {showFreeMaterial, showFreeMaterials} from './free-materials.js?v=admin-edit-screens-v1';
-import {showFreeTests} from './free-tests.js?v=page-navigation-v1';
-import {showAdminCourseWorkspace} from './admin-course-workspace.js?v=admin-edit-screens-v1';
-import {showCatalog, showContentLibrary, showCourse, showCourseDiscussion, showDashboard, showMyCourses} from './course.js?v=home-banners-v1';
-import {api, firebaseAuth} from './services.js?v=disabled-account-v1';
-import {showSignIn} from './signin.js?v=disabled-account-v1';
-import {showBook, showLeaderboard, showTest, showVideo} from './study.js?v=polished-learning-ui-v1';
-import {showLearningContent, showNotifications, showProgress, showResource} from './reports.js?v=reader-null-fix-v1';
-import {showDownloads, showReferrals, showSaved, showTimetable, socialFooter} from './features.js?v=page-navigation-v1';
-import {showCourseGroups, showShareRate, showVideos} from './engagement.js?v=page-navigation-v1';
-import {showEbook, showEbookDemo, showEbookStore} from './ebooks.js?v=pdf-pinch-pan-v1';
+import {showCatalog, showContentLibrary, showCourse, showCourseDiscussion, showDashboard, showMyCourses} from './course.js?v=fast-home-v1';
+import {api, firebaseAuth} from './services.js';
+import {showSignIn} from './signin.js?v=fast-home-v1';
 import {examPreferenceField, normalizeExamPreferences} from './exam-preferences.js';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {changePasswordForPhoneUser} from './password-verification.js';
@@ -136,10 +127,11 @@ async function startAuth() {
   if (authState === 'loading') return;
   if (!isConnected()) {
     authState = 'error';
+    render();
     return;
   }
   authState = 'loading';
-  if (route().page === 'signin') render();
+  render();
   try {
     firebase = await firebaseAuth();
     firebase.sdk.onAuthStateChanged(firebase.auth, user => {
@@ -148,13 +140,13 @@ async function startAuth() {
       authState = 'ready';
       if (signingOut && user) return;
       if (user !== (session?.user ?? null)) setSession(user);
-      else if (first && ['signin', 'timetable'].includes(route().page)) render();
+      else if (first) render();
     });
   } catch (error) {
     console.error('Sign-in initialization failed:', error);
     authState = 'error';
     await checkConnection();
-    if (route().page === 'signin') render();
+    render();
   }
 }
 
@@ -269,7 +261,7 @@ function profileUnavailable() {
   return el('div', {}, feedback, retry);
 }
 
-function showProfile(ctx) {
+function showProfile(ctx, socialFooter) {
   const phone = ctx.user.phoneNumber || session.me?.phone;
   const feedback = status();
   const accountFeedback = status();
@@ -577,8 +569,30 @@ function showSupport(ctx) {
   main.append(panel('Contact Support', form));
 }
 
+function loadPage(ctx, load, show) {
+  const loading = el('div');
+  main.append(loading);
+  loadInto(loading, ctx, async () => {
+    const module = await load();
+    if (!ctx.current()) return;
+    show(module);
+    loading.remove();
+  });
+}
+
 function render(focus = false) {
+  const restoring = isConnected() && (['idle', 'loading'].includes(authState) || session?.pending);
+  document.body.classList.toggle('app-starting', Boolean(restoring));
+  if (restoring) {
+    main.setAttribute('aria-busy', 'true');
+    return;
+  }
+  main.removeAttribute('aria-busy');
   let parsed = route();
+  if (session && (!location.hash || parsed.page === 'signin')) {
+    history.replaceState(null, '', parsed.page === 'signin' ? nextAfterSignIn(parsed) : '#home');
+    parsed = route();
+  }
   if (!session && parsed.page !== 'signin') {
     const next = location.hash || '#home';
     history.replaceState(null, '', `#signin?${new URLSearchParams({next})}`);
@@ -628,18 +642,60 @@ function render(focus = false) {
     case 'my-courses': showMyCourses(main, ctx, current?.me, {signInLink}); break;
     case 'test-series':
     case 'materials': showContentLibrary(main, ctx, current?.me, parsed.page, {signInLink, query: parsed.query}); break;
-    case 'free-materials': showFreeMaterials(main, ctx, {signInLink, query: parsed.query}); break;
-    case 'free-material': if (current) showFreeMaterial(main, ctx, courseId); else needSignIn(); break;
-    case 'free-tests': showFreeTests(main, ctx, {signInLink}); break;
-    case 'book-store': showEbookStore(main, ctx, {signInLink}); break;
-    case 'progress': showProgress(main, ctx, {signInLink}); break;
-    case 'notifications': showNotifications(main, ctx, {signInLink}); break;
-    case 'timetable': showTimetable(main, ctx); break;
-    case 'referrals': showReferrals(main, ctx, {signInLink}); break;
-    case 'downloads': showDownloads(main, ctx, {signInLink}); break;
-    case 'videos': showVideos(main, ctx); break;
-    case 'groups': showCourseGroups(main, ctx, current?.me, {signInLink}); break;
-    case 'share-app': showShareRate(main); break;
+    case 'free-materials':
+    case 'free-material':
+      loadPage(ctx, () => import('./free-materials.js?v=admin-edit-screens-v1'), module =>
+        parsed.page === 'free-materials' ? module.showFreeMaterials(main, ctx, {signInLink, query: parsed.query}) :
+          current ? module.showFreeMaterial(main, ctx, courseId) : needSignIn());
+      break;
+    case 'free-tests':
+      loadPage(ctx, () => import('./free-tests.js?v=page-navigation-v1'), module => module.showFreeTests(main, ctx, {signInLink}));
+      break;
+    case 'book-store':
+    case 'ebook':
+    case 'ebook-demo':
+      loadPage(ctx, () => import('./ebooks.js?v=pdf-pinch-pan-v1'), module => {
+        if (parsed.page === 'book-store') module.showEbookStore(main, ctx, {signInLink});
+        else if (parsed.page === 'ebook') module.showEbook(main, ctx, courseId, {signInLink});
+        else module.showEbookDemo(main, ctx, courseId);
+      });
+      break;
+    case 'progress':
+    case 'notifications':
+    case 'current-affairs':
+    case 'pyqs':
+    case 'syllabus':
+    case 'resource':
+      loadPage(ctx, () => import('./reports.js?v=reader-null-fix-v1'), module => {
+        if (parsed.page === 'progress') module.showProgress(main, ctx, {signInLink});
+        else if (parsed.page === 'notifications') module.showNotifications(main, ctx, {signInLink});
+        else if (parsed.page === 'resource') module.showResource(main, ctx, courseId, {signInLink});
+        else module.showLearningContent(main, ctx, parsed.page, {signInLink, query: parsed.query});
+      });
+      break;
+    case 'timetable':
+    case 'referrals':
+    case 'downloads':
+    case 'saved':
+    case 'profile':
+      loadPage(ctx, () => import('./features.js?v=page-navigation-v1'), module => {
+        if (parsed.page === 'timetable') module.showTimetable(main, ctx);
+        else if (parsed.page === 'referrals') module.showReferrals(main, ctx, {signInLink});
+        else if (parsed.page === 'downloads') module.showDownloads(main, ctx, {signInLink});
+        else if (parsed.page === 'profile') current ? showProfile(ctx, module.socialFooter) : needSignIn();
+        else if (current) module.showSaved(main, ctx, courseId, itemId);
+        else needSignIn();
+      });
+      break;
+    case 'videos':
+    case 'groups':
+    case 'share-app':
+      loadPage(ctx, () => import('./engagement.js?v=page-navigation-v1'), module => {
+        if (parsed.page === 'videos') module.showVideos(main, ctx);
+        else if (parsed.page === 'groups') module.showCourseGroups(main, ctx, current?.me, {signInLink});
+        else module.showShareRate(main);
+      });
+      break;
     case 'privacy':
     case 'copyright':
     case 'terms': showLegalPage(parsed.page); break;
@@ -660,9 +716,6 @@ function render(focus = false) {
         panel('Student Support', el('p', {},
           'Learners can manage their profile, submit support requests, view notifications, and access protected downloads from their account.')));
       break;
-    case 'current-affairs':
-    case 'pyqs':
-    case 'syllabus': showLearningContent(main, ctx, parsed.page, {signInLink, query: parsed.query}); break;
     case 'course':
       showCourse(main, ctx, current, {
         id: courseId, query: parsed.query, signInLink, profileUnavailable, refreshProfile,
@@ -676,38 +729,31 @@ function render(focus = false) {
       break;
     case 'course-group': showCourseDiscussion(main, ctx, courseId); break;
     case 'signin':
-      if (current) {
-        if (current.pending) {
-          main.append(...heading('Signing you in'), el('p', {class: 'muted'}, 'Preparing your account…'));
-          break;
-        }
-        const next = nextAfterSignIn(parsed);
-        main.append(...heading('You’re signed in'), link('Continue', next, 'button'));
-        location.replace(next);
-      } else {
-        showSignIn(main, ctx, firebase, startAuth, authState, {
-          begin: () => { phoneLoginPending = true; },
-          cancel: () => { phoneLoginPending = false; },
-          complete: completePhoneLogin,
-          disabled: rejectDisabledAccount,
-          disabledNotice: disabledAccountNotice,
-        });
-      }
+      showSignIn(main, ctx, firebase, startAuth, authState, {
+        begin: () => { phoneLoginPending = true; },
+        cancel: () => { phoneLoginPending = false; },
+        complete: completePhoneLogin,
+        disabled: rejectDisabledAccount,
+        disabledNotice: disabledAccountNotice,
+      });
       break;
     case 'support': showSupport(ctx); break;
-    case 'profile': if (current) showProfile(ctx); else needSignIn(); break;
     case 'orders':
       main.append(...heading('Your Orders', 'View your approved course orders and download receipts.'),
         panel('Approved Course Orders', receiptList(ctx)));
       break;
-    case 'test': if (current) showTest(main, ctx, courseId, itemId, current.user.phoneNumber, parsed.query); else needSignIn(); break;
-    case 'leaderboard': if (current) showLeaderboard(main, ctx, courseId, itemId); else needSignIn(); break;
-    case 'book': if (current) showBook(main, ctx, courseId, itemId, parsed.query); else needSignIn(); break;
-    case 'ebook': showEbook(main, ctx, courseId, {signInLink}); break;
-    case 'ebook-demo': showEbookDemo(main, ctx, courseId); break;
-    case 'resource': showResource(main, ctx, courseId, {signInLink}); break;
-    case 'video': if (current) showVideo(main, ctx, courseId, itemId, parsed.query); else needSignIn(); break;
-    case 'saved': if (current) showSaved(main, ctx, courseId, itemId); else needSignIn(); break;
+    case 'test':
+    case 'leaderboard':
+    case 'book':
+    case 'video':
+      if (!current) needSignIn();
+      else loadPage(ctx, () => import('./study.js?v=polished-learning-ui-v1'), module => {
+        if (parsed.page === 'test') module.showTest(main, ctx, courseId, itemId, current.user.phoneNumber, parsed.query);
+        else if (parsed.page === 'leaderboard') module.showLeaderboard(main, ctx, courseId, itemId);
+        else if (parsed.page === 'book') module.showBook(main, ctx, courseId, itemId, parsed.query);
+        else module.showVideo(main, ctx, courseId, itemId);
+      });
+      break;
     case 'admin':
     case 'admin-publish-test':
       if (!current) needSignIn();
@@ -724,7 +770,8 @@ function render(focus = false) {
           el('div', {class: 'actions'}, refresh,
             iconAction(link('', '#catalog', 'button secondary icon-button'), 'back', 'Back to Missions')), feedback);
       }
-      else showAdmin(main, ctx, parsed.page === 'admin-publish-test' ? {courseId, folderId: itemId} : null);
+      else loadPage(ctx, () => import('./admin.js?v=home-banners-v1'), module =>
+        module.showAdmin(main, ctx, parsed.page === 'admin-publish-test' ? {courseId, folderId: itemId} : null));
       break;
     case 'admin-course':
       if (!current) needSignIn();
@@ -732,7 +779,8 @@ function render(focus = false) {
       else if (!current.me.admin) {
         main.append(...heading('Admin access required',
           'The server must verify your account before you can organize course content.'));
-      } else showAdminCourseWorkspace(main, ctx, courseId);
+      } else loadPage(ctx, () => import('./admin-course-workspace.js?v=admin-edit-screens-v1'), module =>
+        module.showAdminCourseWorkspace(main, ctx, courseId));
       break;
     default: main.append(...heading('Page not found'),
       iconAction(link('', '#catalog', 'button secondary icon-button'), 'back', 'Back to Courses'));

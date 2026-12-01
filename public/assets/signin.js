@@ -1,9 +1,9 @@
-import {bindForm, button, el, field, heading, iconAction, rule, say, status} from './ui.js';
+import {bindForm, button, el, field, heading, iconAction, rule, say, status} from './ui.js?v=merge-resolved-v1';
 import {examPreferenceField} from './exam-preferences.js';
 import {hasPhoneSignIn, resetPasswordForPhoneUser, verifyPasswordForPhoneUser} from './password-verification.js';
 import {beginTemporaryPhoneSession, persistCompletedPhoneSession} from './auth-persistence.js';
 import {requireLoginConnection} from './connection.js';
-import {api} from './services.js?v=disabled-account-v1';
+import {api} from './services.js';
 
 const usernameEmail = username => `${username.toLowerCase()}@accounts.mission-selection.invalid`;
 

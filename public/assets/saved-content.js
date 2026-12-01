@@ -1,5 +1,5 @@
 import {api} from './services.js';
-import {button, el, iconAction, run, say, status} from './ui.js?v=download-icon-controls-v1';
+import {button, el, iconAction, run, say, status} from './ui.js?v=merge-resolved-v1';
 
 const database = () => new Promise((resolve, reject) => {
   const request = indexedDB.open('mission-selection-saved-content', 1);

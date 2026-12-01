@@ -1,5 +1,5 @@
 import {api} from './services.js';
-import {button, el, field, rule} from './ui.js';
+import {button, el, field, rule} from './ui.js?v=merge-resolved-v1';
 
 const imageUrl = id => `/api/publishing-images/${encodeURIComponent(id)}`;
 

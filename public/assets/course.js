@@ -1,6 +1,6 @@
 import {api} from './services.js';
 import {coverGallery} from './publishing-media.js';
-import {downloadMessage, downloadQuestionPaper, savePdfDownload} from './saved-content.js?v=formatted-test-pdfs-v1';
+import {downloadMessage, downloadQuestionPaper, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {bindForm, button, createPaymentDialog, el, entries, expandableSummary, field, firstAttemptScore, formatDate, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
 
 export const upiReference = control => rule(control, value =>
@@ -857,8 +857,7 @@ export function showCourse(main, ctx, session, action) {
   const id = action.id;
   const path = `/courses/${idPart(id)}`;
   const owned = owns(session?.me, id);
-  const admin = Boolean(session?.me?.admin);
-  const locked = !owned && !admin;
+  const locked = !owned;
   const overviewTab = button('Overview', 'course-tab');
   const contentTab = button('Content', 'course-tab');
   const testTab = button('Test', 'course-tab');
@@ -976,14 +975,14 @@ export function showCourse(main, ctx, session, action) {
         purchase ? el('div', {class: 'course-buy-bar'}, purchase) : null),
       purchaseNotice);
     if (!owned) overview.append(reviewPanel);
-    if (course.expired && !admin) {
+    if (course.expired) {
       access.replaceChildren(el('h2', {}, 'Course Expired'),
         el('p', {}, 'This course is closed to new purchases and study access.'),
         link('Explore Active Courses', '#catalog', 'button secondary'));
       testAccess.replaceChildren(el('h2', {}, 'Course Expired'),
         el('p', {}, 'This course is closed to new purchases and study access.'),
         link('Explore Active Courses', '#catalog', 'button secondary'));
-    } else if (owned || admin) {
+    } else if (owned) {
       access.className = 'section';
       showMaterials(access, testAccess, ctx, path, id, action.query, course.title);
       if (owned) {
