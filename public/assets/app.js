@@ -228,12 +228,7 @@ async function initializeProfile(current) {
   } finally {
     if (current.current()) {
       current.pending = false;
-      const parsed = route();
-      if (parsed.page === 'signin' && current.me?.admin) {
-        const next = nextAfterSignIn(parsed);
-        location.replace(next === '#home' ? '#admin' : next);
-      }
-      else render(main.contains(document.activeElement));
+      render(main.contains(document.activeElement));
     }
   }
 }
@@ -686,7 +681,7 @@ function render(focus = false) {
           main.append(...heading('Signing you in'), el('p', {class: 'muted'}, 'Preparing your account…'));
           break;
         }
-        const next = current.me?.admin ? '#admin' : nextAfterSignIn(parsed);
+        const next = nextAfterSignIn(parsed);
         main.append(...heading('You’re signed in'), link('Continue', next, 'button'));
         location.replace(next);
       } else {

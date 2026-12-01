@@ -103,6 +103,32 @@ test('startup splash shows the logo briefly and clears for sign-in and navigatio
   await expect(page.getByRole('heading', {name: 'Notifications'})).toBeVisible();
 });
 
+for (const [role, phone] of [['student', '98765 43210'], ['admin', '99999 99999']]) {
+  test(`mobile app launch opens Home for ${role} after sign-in and session restoration`, async ({page}) => {
+    await page.setViewportSize({width: 390, height: 844});
+    await signIn(page, phone);
+    await expect(page).toHaveURL(/#home$/);
+    await expect(page.getByRole('heading', {name: 'Quick Access', exact: true})).toBeVisible();
+    const nav = page.locator('#nav');
+    await expect(nav.getByRole('link', {name: 'Admin', exact: true})).toHaveCount(role === 'admin' ? 1 : 0);
+    if (role === 'admin') {
+      await nav.getByRole('link', {name: 'Admin', exact: true}).click();
+      await expect(page.getByRole('heading', {name: 'Admin workspace', exact: true})).toBeVisible();
+    } else {
+      await nav.getByRole('link', {name: 'Downloads', exact: true}).click();
+      await expect(page).toHaveURL(/#downloads$/);
+    }
+    await page.goto('/');
+    await expect(page).toHaveURL(/#home$/);
+    await expect(page.getByRole('heading', {name: 'Quick Access', exact: true})).toBeVisible();
+    await expect(nav.getByRole('link', {name: 'Home', exact: true})).toHaveAttribute('aria-current', 'page');
+    await page.goto('/#catalog');
+    await page.reload();
+    await expect(page).toHaveURL(/#catalog$/);
+    await expect(page.getByRole('heading', {name: 'All courses', exact: true})).toBeVisible();
+  });
+}
+
 test('navigation requires sign-in and About uses the application logo', async ({page}) => {
   await page.setViewportSize({width: 390, height: 800});
   await page.goto('/#home', {waitUntil: 'domcontentloaded'});
