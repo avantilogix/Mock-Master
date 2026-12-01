@@ -529,7 +529,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
       return el('article', {class: 'student-control'},
         el('div', {class: 'student-control-details'}, el('strong', {}, student.name || 'Student'),
           el('span', {class: disabled ? 'student-state is-disabled' : 'student-state'}, disabled ? 'Disabled' : 'Active'),
-          el('p', {class: 'muted'}, student.phone), el('code', {class: 'muted'}, student.uid)),
+          el('p', {class: 'muted'}, student.phone)),
         action, feedback);
     }) : [el('p', {class: 'empty'}, 'No signed-in students yet.')]));
   });
