@@ -1008,10 +1008,12 @@ test('free study material can be published, viewed, updated and deleted', async 
   expect(item).toBeTruthy();
   expect((await request.get(`/api/free-materials/${item.id}/download`, {headers: student})).status()).toBe(403);
   await card.getByRole('button', {name: 'Edit'}).click();
-  await card.getByLabel('Title', {exact: true}).fill(`${title} edited`);
-  await card.getByLabel('Replace PDF (optional)').setInputFiles({name: 'replacement.pdf', mimeType: 'application/pdf', buffer: samplePdf()});
-  await card.getByRole('switch', {name: 'Allow PDF download'}).check();
-  await card.getByRole('button', {name: 'Save Changes'}).click();
+  const editor = page.locator('.admin-edit-screen:not([hidden])');
+  await expect(card).toBeHidden();
+  await editor.getByLabel('Title', {exact: true}).fill(`${title} edited`);
+  await editor.getByLabel('Replace PDF (optional)').setInputFiles({name: 'replacement.pdf', mimeType: 'application/pdf', buffer: samplePdf()});
+  await editor.getByRole('switch', {name: 'Allow PDF download'}).check();
+  await editor.getByRole('button', {name: 'Save Changes'}).click();
   const edited = page.locator('.manage-item').filter({hasText: `${title} edited`});
   await expect(edited).toBeVisible();
   expect((await request.get(`/api/free-materials/${item.id}/download`, {headers: student})).status()).toBe(200);
@@ -1037,8 +1039,8 @@ test('free study material can be published, viewed, updated and deleted', async 
   await page.getByRole('button', {name: /Free Study Material/}).click();
   const toDelete = page.locator('.manage-item').filter({hasText: `${title} edited`});
   await toDelete.getByRole('button', {name: 'Edit'}).click();
-  await toDelete.getByRole('switch', {name: 'Allow PDF download'}).uncheck();
-  await toDelete.getByRole('button', {name: 'Save Changes'}).click();
+  await editor.getByRole('switch', {name: 'Allow PDF download'}).uncheck();
+  await editor.getByRole('button', {name: 'Save Changes'}).click();
   await expect(toDelete).toContainText('View only');
   expect((await request.get(`/api/free-materials/${item.id}/download`, {headers: student})).status()).toBe(403);
   await signIn(page);
@@ -1188,8 +1190,10 @@ test('free material folders support the complete admin and student hierarchy wor
     await openFolder(learner, chapter);
     await openFolder(learner, biology);
     await card(page, animal).getByRole('button', {name: 'Edit', exact: true}).click();
-    await card(page, animal).getByRole('switch', {name: 'Allow PDF download'}).uncheck();
-    await card(page, animal).getByRole('button', {name: 'Save Changes'}).click();
+    const editor = page.locator('.admin-edit-screen:not([hidden])');
+    await expect(card(page, animal)).toBeHidden();
+    await editor.getByRole('switch', {name: 'Allow PDF download'}).uncheck();
+    await editor.getByRole('button', {name: 'Save Changes'}).click();
     await expect(card(page, animal)).toContainText('View only');
     await learner.reload();
     await expect(card(learner, animal).getByRole('button', {name: 'Download'})).toHaveCount(0);
@@ -1199,9 +1203,9 @@ test('free material folders support the complete admin and student hierarchy wor
     await learner.locator('.site-header').getByRole('button', {name: 'Back to Free study material'}).click();
     await card(page, animal).getByRole('button', {name: 'Edit', exact: true}).click();
     const replacement = samplePdf('Replaced free study material');
-    await card(page, animal).getByLabel('Replace PDF (optional)').setInputFiles({name: 'replacement.pdf', mimeType: 'application/pdf', buffer: replacement});
-    await card(page, animal).getByRole('switch', {name: 'Allow PDF download'}).check();
-    await card(page, animal).getByRole('button', {name: 'Save Changes'}).click();
+    await editor.getByLabel('Replace PDF (optional)').setInputFiles({name: 'replacement.pdf', mimeType: 'application/pdf', buffer: replacement});
+    await editor.getByRole('switch', {name: 'Allow PDF download'}).check();
+    await editor.getByRole('button', {name: 'Save Changes'}).click();
     await expect(card(page, animal)).toContainText('Downloads on');
     await learner.reload();
     expect(await downloadedBytes(card(learner, animal))).toEqual(await (await request.get(`/api/free-materials/${animalId}/pages/1`, {headers: student})).body());
@@ -1433,10 +1437,12 @@ test('free tests reuse manual and imported questions and respect publication', a
     await manualCard.getByRole('button', {name: 'Publish', exact: true}).click();
     await expect(manualCard.getByRole('button', {name: 'Unpublish'})).toBeVisible();
     await manualCard.getByRole('button', {name: 'Edit', exact: true}).click();
-    await manualCard.getByLabel('Test Title').fill(`${manualTitle} edited`);
-    await manualCard.getByRole('button', {name: 'Save Changes'}).click();
+    const editor = page.locator('.admin-edit-screen:not([hidden])');
+    await editor.getByLabel('Test Title').fill(`${manualTitle} edited`);
+    await editor.getByRole('button', {name: 'Save Changes'}).click();
     await expect(page.locator('.manage-item').filter({hasText: `${manualTitle} edited`})).toBeVisible();
 
+    await page.getByRole('button', {name: 'Add Free Test', exact: true}).click();
     await form.getByLabel('Test Creation Method').selectOption('existing');
     await form.getByRole('button', {name: 'Continue to Import File', exact: true}).click();
     await form.getByLabel('Question File', {exact: false}).first().setInputFiles({
@@ -1893,8 +1899,9 @@ for (const [layout, width, sources] of [['mobile', 390, ['course', 'series']], [
       const test = page.locator('.manage-item').filter({hasText: title});
       if (!await test.evaluate(node => node.open)) await test.locator('summary').first().click();
       await test.getByRole('button', {name: 'Edit', exact: true}).click();
-      await test.getByRole('checkbox', {name: 'Enable Question Paper Download after first completed attempt'}).setChecked(enabled);
-      await test.getByRole('button', {name: 'Save Changes', exact: true}).click();
+      const editor = page.locator('.admin-edit-screen:not([hidden])');
+      await editor.getByRole('checkbox', {name: 'Enable Question Paper Download after first completed attempt'}).setChecked(enabled);
+      await editor.getByRole('button', {name: 'Save Changes', exact: true}).click();
       await expect(page.getByText(`“${title}” was updated.`, {exact: true})).toBeVisible();
     };
     try {
@@ -2326,10 +2333,12 @@ test('admin can create and edit course details locally', async ({ page }) => {
   await expect(course).toBeVisible();
   await course.locator('summary').first().click();
   await course.getByRole('button', { name: 'Edit' }).click();
-  await course.getByRole('textbox', { name: 'Course Title *' }).fill(title + ' Updated');
-  await course.getByRole('textbox', { name: 'Description *' }).fill('After edit');
-  await course.getByRole('spinbutton', { name: 'Price (₹) *' }).fill('275');
-  await course.getByRole('button', { name: 'Save Changes' }).click();
+  const editor = page.locator('.admin-edit-screen:not([hidden])');
+  await expect(course).toBeHidden();
+  await editor.getByRole('textbox', { name: 'Course Title *' }).fill(title + ' Updated');
+  await editor.getByRole('textbox', { name: 'Description *' }).fill('After edit');
+  await editor.getByRole('spinbutton', { name: 'Price (₹) *' }).fill('275');
+  await editor.getByRole('button', { name: 'Save Changes' }).click();
   await expect(page.getByText(`“${title}” was updated.`)).toBeVisible();
   await expect(page.getByRole('heading', { name: `${title} Updated` })).toBeVisible();
   await expect(course.getByText('Downloads enabled')).toBeVisible();
@@ -2375,7 +2384,8 @@ test('admin can create, edit and delete course content folders locally', async (
   });
   let target = folder(initialName);
   await target.getByRole('button', {name: 'Edit Folder'}).first().click();
-  const edit = target.locator(':scope > details > .folder-edit-form');
+  const edit = page.locator('.admin-edit-screen > .folder-edit-form');
+  await expect(page.locator('.course-workspace')).toBeHidden();
   const fields = form => form.locator('input, select').evaluateAll(nodes =>
     nodes.map(node => ({tag: node.tagName, type: node.type, required: node.required,
       maxLength: node.maxLength, label: node.labels[0].textContent})));
@@ -2383,7 +2393,8 @@ test('admin can create, edit and delete course content folders locally', async (
   await expect(edit.getByLabel('New Folder Name')).toHaveValue(initialName);
   await expect(edit.getByLabel('Create Inside').locator('option:checked')).toHaveText('Course root');
   await edit.getByLabel('New Folder Name').fill('Discarded change');
-  await target.getByRole('button', {name: 'Cancel Edit'}).first().click();
+  await page.locator('main > .page-heading-row > .page-back').click();
+  await expect(page.locator('.course-workspace')).toBeVisible();
   await target.getByRole('button', {name: 'Edit Folder'}).first().click();
   await expect(edit.getByLabel('New Folder Name')).toHaveValue(initialName);
   await edit.getByLabel('New Folder Name').fill(editedName);
@@ -2393,8 +2404,9 @@ test('admin can create, edit and delete course content folders locally', async (
   await page.reload();
   target = folder(editedName);
   await target.getByRole('button', {name: 'Edit Folder'}).first().click();
-  await expect(target.locator(':scope > details > .folder-edit-form').getByLabel('New Folder Name')).toHaveValue(editedName);
-  await expect(target.locator(':scope > details > .folder-edit-form').getByLabel('Create Inside').locator('option:checked')).toHaveText(parentName);
+  await expect(edit.getByLabel('New Folder Name')).toHaveValue(editedName);
+  await expect(edit.getByLabel('Create Inside').locator('option:checked')).toHaveText(parentName);
+  await edit.getByRole('button', {name: 'Cancel', exact: true}).click();
 
   await create.getByLabel('New Folder Name').fill(childName);
   await create.getByLabel('Create Inside').selectOption({label: `${parentName} / ${editedName}`});
@@ -2459,8 +2471,9 @@ test('admin can create, edit and delete course content folders locally', async (
   await create.getByLabel('New Folder Name').fill(`Test folder ${suffix}`);
   await create.getByRole('button', {name: 'Create Folder'}).click();
   const testFolder = folder(`Test folder ${suffix}`);
-  await testFolder.getByLabel(`Folder name: Test folder ${suffix}`).fill(`Renamed test folder ${suffix}`);
-  await testFolder.getByRole('button', {name: 'Save'}).click();
+  await testFolder.getByRole('button', {name: 'Edit Folder', exact: true}).click();
+  await edit.getByLabel(`Folder name: Test folder ${suffix}`).fill(`Renamed test folder ${suffix}`);
+  await edit.getByRole('button', {name: 'Save'}).click();
   await expect(folder(`Renamed test folder ${suffix}`)).toBeVisible();
 });
 
@@ -2538,7 +2551,7 @@ test('PYQs and Syllabus PDFs respect save permissions and appear in Downloads', 
   if (!await pyqGroup.evaluate(node => node.open)) await pyqGroup.locator(':scope > summary').click();
   await expect(pyqManageItem).toBeVisible();
   await pyqManageItem.getByRole('button', {name: 'Edit'}).click();
-  const pyqEditor = pyqManageItem.locator('.manage-editor');
+  const pyqEditor = page.locator('.admin-edit-screen > .manage-editor');
   await expect(pyqEditor.getByText('Short Summary', {exact: true})).toHaveCount(0);
   await expect(pyqEditor.getByText('Content', {exact: true})).toHaveCount(0);
   await pyqEditor.getByRole('button', {name: 'Save Changes'}).click();

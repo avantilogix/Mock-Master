@@ -1,4 +1,5 @@
 import {api} from './services.js';
+import {adminEditorView} from './admin-editor.js';
 import {coverPicker} from './publishing-media.js';
 import {maxVideoBytes, uploadChapterVideo, videoAccept, videoType} from './chapter-upload.js';
 import {bindForm, button, el, field, heading, icon, idPart, link, rule, run, say, status, textValue} from './ui.js?v=workspace-refresh-v1';
@@ -25,8 +26,9 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
       return tab;
     }));
   const contents = el('div', {class: 'course-workspace'});
+  const editView = adminEditorView(tabs, contents);
   main.append(...heading('Course workspace', 'Organize course materials and mock tests with nested folders.'),
-    tabs, feedback, contents);
+    feedback, editView.node);
 
   let activeKind = 'content';
   let workspace;
@@ -106,22 +108,25 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
       const renameInput = folderForm.querySelector('input');
       const parentChoice = folderForm.querySelector('select');
       const save = folderForm.querySelector('button');
-      let actions = null;
+      folderForm.hidden = true;
+      const edit = button('Edit Folder', 'secondary');
+      const cancel = button('Cancel', 'secondary');
+      cancel.setAttribute('data-edit-cancel', '');
+      cancel.addEventListener('click', () => {
+        folderForm.reset();
+        renameInput.value = folder.name;
+        parentChoice.value = folder.parentId || '';
+        editView.close();
+      });
+      folderForm.prepend(el('h3', {}, 'Edit Folder'));
+      folderForm.append(el('div', {class: 'actions'}, save, cancel));
+      edit.addEventListener('click', () => {
+        say(feedback, '');
+        folderForm.hidden = false;
+        editView.open(folderForm);
+      });
+      const actions = el('div', {class: 'actions'}, edit);
       if (activeKind === 'content') {
-        folderForm.hidden = true;
-        const edit = button('Edit Folder', 'secondary');
-        edit.setAttribute('aria-expanded', 'false');
-        edit.addEventListener('click', () => {
-          folderForm.hidden = !folderForm.hidden;
-          edit.setAttribute('aria-expanded', String(!folderForm.hidden));
-          edit.textContent = folderForm.hidden ? 'Edit Folder' : 'Cancel Edit';
-          if (!folderForm.hidden) renameInput.focus();
-          else {
-            folderForm.reset();
-            renameInput.value = folder.name;
-            parentChoice.value = folder.parentId || '';
-          }
-        });
         const remove = button('Delete Folder', 'danger secondary');
         remove.addEventListener('click', () => {
           if (!window.confirm(`Delete “${folder.name}” and all its subfolders, books, and videos? This cannot be undone.`)) return;
@@ -137,7 +142,7 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
             say(feedback, result.warning || 'Folder deleted.', Boolean(result.warning));
           }, 'Deleting folder…');
         });
-        actions = el('div', {class: 'actions'}, edit, remove);
+        actions.append(remove);
       }
       folderForm.addEventListener('submit', event => {
         event.preventDefault();
@@ -145,6 +150,7 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
           await api(`${coursePath}/folders/${idPart(folder.id)}`, {ctx, auth: true, method: 'PATCH',
             json: {name: textValue(renameInput, 'Folder name'), parentId: parentChoice.value || null}});
           await load();
+          editView.close();
           say(feedback, 'Folder updated.');
         }, 'Saving folder…');
       });

@@ -1,10 +1,11 @@
 import {api} from './services.js';
+import {adminEditorView} from './admin-editor.js';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {visibilitySelect} from './visibility.js';
 import {courseAnalyticsPanel} from './course-analytics.js';
-import {publishedManager, weekdays} from './admin-manage.js?v=merge-resolved-v1';
-import {freeMaterialsAdmin} from './free-materials.js';
-import {couponAdmin} from './coupons.js';
+import {publishedManager, weekdays} from './admin-manage.js?v=admin-edit-screens-v1';
+import {freeMaterialsAdmin} from './free-materials.js?v=admin-edit-screens-v1';
+import {couponAdmin} from './coupons.js?v=admin-edit-screens-v1';
 import {adminContentForm} from './reports.js?v=refresh-icons-v3';
 import {coverPicker} from './publishing-media.js';
 import {importQuestionReview, manualQuestions} from './manual-questions.js?v=bilingual-import-v1';
@@ -118,7 +119,9 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const content = el('div');
   const physicalBooks = el('div');
   const physicalOrders = el('div');
-  const ebooks = el('div');
+  const ebookList = el('div', {class: 'ebook-list'});
+  const ebookView = adminEditorView(ebookList);
+  const ebooks = el('div', {}, ebookView.node);
   const students = el('div');
   const videoCoursePlaceholder = el('select', {required: ''});
   const videoTitle = el('input', {required: '', maxlength: '120'});
@@ -341,26 +344,30 @@ export function showAdmin(main, ctx, folderTarget = null) {
       field('Price (₹)', ebookPrice, PRICE_HINT),
       field('PDF File', ebookPdf, 'Upload the full paid book. Add a separate Demo PDF after publishing.')),
     el('div', {class: 'ebook-upload-actions'}, ebookSubmit), ebookFeedback);
-  const loadEbooks = (message = '') => loadInto(ebooks, ctx, async () => {
+  const loadEbooks = (message = '') => loadInto(ebookList, ctx, async () => {
     const rows = await get('/admin/ebooks');
-    ebooks.replaceChildren(...(rows.length ? rows.map(book => {
+    ebookList.replaceChildren(...(rows.length ? rows.map(book => {
       const editTitle = el('input', {required: '', maxlength: '120', value: book.title});
       const editDescription = el('textarea', {rows: '3', required: '', maxlength: '2000'});
-      editDescription.value = book.description;
+      editDescription.defaultValue = book.description;
       const editPrice = rupeeInput();
-      editPrice.value = String(book.price / 100);
+      editPrice.defaultValue = String(book.price / 100);
       const editPdf = rule(el('input', {type: 'file', accept: pdfAccept}), (_, control) => {
         const file = control.files[0];
         return file && (!/\.pdf$/i.test(file.name) || file.size > 12 * 1024 * 1024) ?
           'Choose a PDF no larger than 12 MB.' : '';
       });
       const editSubmit = button('Save E-Book Changes', null, 'submit');
+      const editCancel = button('Cancel', 'secondary');
+      editCancel.setAttribute('data-edit-cancel', '');
       const editFeedback = status();
-      const editForm = el('form', {}, field('E-Book Title', editTitle), field('Description', editDescription),
+      const editForm = el('form', {class: 'manage-editor ebook-edit-editor'}, el('h3', {}, 'Edit E-Book'),
+        field('E-Book Title', editTitle), field('Description', editDescription),
         field('Price (₹)', editPrice, PRICE_HINT),
         field('Replace Full PDF (optional)', editPdf,
           `Current full PDF: ${book.pages} pages. Leave blank to keep the existing file.`),
-        editSubmit, editFeedback);
+        el('div', {class: 'actions'}, editSubmit, editCancel), editFeedback);
+      editCancel.addEventListener('click', () => { editForm.reset(); ebookView.close(); });
       bindForm(editForm, editSubmit, editFeedback, async () => {
         const values = {
           title: textValue(editTitle, 'E-book title'),
@@ -377,6 +384,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
           result = await api(`/admin/ebooks/${idPart(book.id)}`, {ctx, auth: true, method: 'PUT', json: values});
         }
         await loadEbooks(result?.warning || `E-book updated: ${values.title}.`);
+        ebookView.close();
       }, 'Saving e-book…');
       const remove = iconAction(button('', 'danger secondary'), 'trash', 'Delete e-book');
       remove.addEventListener('click', () => {
@@ -395,13 +403,17 @@ export function showAdmin(main, ctx, folderTarget = null) {
       });
       const demoUpload = button(book.demoPages ? 'Replace Demo' : 'Upload Demo', null, 'submit');
       const demoFeedback = status();
-      const demoActions = el('div', {class: 'actions'}, demoUpload);
-      const demoForm = el('form', {}, field('Demo PDF', demoPdf,
+      const demoCancel = button('Cancel', 'secondary');
+      demoCancel.setAttribute('data-edit-cancel', '');
+      const demoActions = el('div', {class: 'actions'}, demoUpload, demoCancel);
+      const demoForm = el('form', {class: 'manage-editor'}, el('h3', {}, `Demo PDF: ${book.title}`), field('Demo PDF', demoPdf,
         'Separate sample PDF, up to 12 MB. Anyone can view it in the app without signing in. No PDF download is provided.'),
         demoActions, demoFeedback);
+      demoCancel.addEventListener('click', () => { demoForm.reset(); ebookView.close(); });
       bindForm(demoForm, demoUpload, demoFeedback, async () => {
         await api(`/admin/ebooks/${idPart(book.id)}/demo`, {ctx, auth: true, method: 'PUT', binary: demoPdf.files[0]});
         await loadEbooks(`Demo published for ${book.title}.`);
+        ebookView.close();
       }, 'Uploading demo…');
       if (book.demoPages) {
         const preview = el('a', {class: 'button secondary', href: `#ebook-demo/${idPart(book.id)}`}, 'Preview Demo');
@@ -411,16 +423,21 @@ export function showAdmin(main, ctx, folderTarget = null) {
           run(removeDemo, demoFeedback, async () => {
             await api(`/admin/ebooks/${idPart(book.id)}/demo`, {ctx, auth: true, method: 'DELETE'});
             await loadEbooks(`Demo removed for ${book.title}.`);
+            ebookView.close();
           }, 'Removing demo…');
         });
         demoActions.append(preview, removeDemo);
       }
       const editToggle = iconAction(button('', 'secondary'), 'edit', `Edit ${book.title}`);
-      editToggle.setAttribute('aria-expanded', 'false');
-      const editEditor = el('div', {class: 'ebook-edit-editor', hidden: ''}, editForm);
-      editToggle.addEventListener('click', () => {
-        editEditor.hidden = !editEditor.hidden;
-        editToggle.setAttribute('aria-expanded', String(!editEditor.hidden));
+      editToggle.addEventListener('click', () => ebookView.open(editForm));
+      const demoEditor = el('details', {class: 'ebook-demo-editor'},
+        el('summary', {class: 'ebook-demo-summary'},
+          book.demoPages ? `Demo PDF · ${book.demoPages} pages` : icon('plus', 'line-icon'),
+          book.demoPages ? null : el('span', {}, 'Add a Demo PDF')));
+      demoEditor.addEventListener('toggle', () => {
+        if (!demoEditor.open) return;
+        demoEditor.open = false;
+        ebookView.open(demoForm);
       });
       const bookDetails = el('div', {class: 'manage-item-body'},
         el('div', {class: 'manage-main'}, el('h3', {}, book.title),
@@ -429,17 +446,12 @@ export function showAdmin(main, ctx, folderTarget = null) {
             {style: 'currency', currency: 'INR'}).format(book.price / 100),
           `${book.pages} pages`, `${book.orders || 0} purchase requests`].map(value => el('li', {}, value)))),
         el('div', {class: 'actions manage-actions ebook-manager-actions'}, editToggle, remove),
-        editEditor,
-        el('details', {class: 'ebook-demo-editor'},
-          el('summary', {class: 'ebook-demo-summary'},
-            book.demoPages ? `Demo PDF · ${book.demoPages} pages` : icon('plus', 'line-icon'),
-            book.demoPages ? null : el('span', {}, 'Add a Demo PDF')),
-          demoForm));
+        demoEditor);
       return el('details', {class: 'manage-item ebook-manager-item'},
         el('summary', {class: 'manage-course-summary'}, book.title),
         bookDetails);
     }) : [el('p', {class: 'empty'}, 'No e-books published yet.')]));
-    if (message) ebooks.prepend(el('p', {class: 'status', role: 'status'}, message));
+    if (message) ebookList.prepend(el('p', {class: 'status', role: 'status'}, message));
   });
   bindForm(ebookForm, ebookSubmit, ebookFeedback, async () => {
     const file = ebookPdf.files[0];
@@ -1023,6 +1035,16 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const sectionTitle = section => section.querySelector(':scope > h2')?.textContent || '';
   const findPanel = title => panels.find(section => sectionTitle(section) === title);
   const workspace = el('div', {class: 'admin-workspace'});
+  workspace.addEventListener('admin-edit-state', event => {
+    const actions = workspace.querySelector('.admin-section-actions');
+    if (actions) actions.hidden = event.detail.editing;
+    if (event.detail.editing) {
+      workspace.querySelectorAll('.admin-open-form').forEach(form => {
+        form.hidden = true;
+        form.remove();
+      });
+    }
+  });
   const menu = el('div', {class: 'admin-area-grid'});
   const freeMaterials = freeMaterialsAdmin(ctx);
   const coupons = couponAdmin(ctx);
@@ -1034,6 +1056,11 @@ export function showAdmin(main, ctx, folderTarget = null) {
       el('h2', {}, label), el('div', {class: 'admin-section-actions'}));
     const actions = toolbar.querySelector('.admin-section-actions');
     toolbar.querySelector('.admin-back-button').addEventListener('click', () => {
+      const editing = workspace.querySelector('.admin-editor-view[data-editing]');
+      if (editing) {
+        editing.dispatchEvent(new Event('admin-edit-cancel'));
+        return;
+      }
       if (add && workspace.contains(add)) {
         add.hidden = true;
         workspace.replaceChildren(toolbar, list);

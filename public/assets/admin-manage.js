@@ -1,4 +1,5 @@
 import {api} from './services.js';
+import {adminEditorView} from './admin-editor.js';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {visibilitySelect} from './visibility.js';
 import {contentKinds, uploadCurrentAffairsMedia} from './reports.js?v=refresh-icons-v3';
@@ -356,10 +357,12 @@ export function publishedManager({ctx, onChange, ...helpers}) {
   const feedback = status();
   const list = el('div', {class: 'manage-list', role: 'tabpanel', id: 'published-items', tabindex: '0'});
   const body = el('div');
+  const editView = adminEditorView(count, body);
 
   function select(key) {
     active = key;
     openEditor = null;
+    editView.close();
     expandedCard = null;
     tabs.hidden = true;
     node.querySelector('.manage-toolbar').hidden = true;
@@ -428,8 +431,7 @@ export function publishedManager({ctx, onChange, ...helpers}) {
     if (item._key) type = config[item._key];
     const key = item._key || active;
     const rowFeedback = status();
-    const editLabel = openEditor === item.id ? 'Close Editor' : 'Edit';
-    const edit = iconAction(button('', 'secondary'), openEditor === item.id ? 'minus' : 'edit', editLabel);
+    const edit = iconAction(button('', 'secondary'), 'edit', 'Edit');
     const removal = type.remove(item);
     const remove = removal.blocked ? el('p', {class: 'manage-note muted'}, removal.blocked) :
       confirmDelete(rowFeedback, async () => {
@@ -526,11 +528,11 @@ export function publishedManager({ctx, onChange, ...helpers}) {
       article.querySelector('.manage-actions').append(toggle);
     }
     edit.addEventListener('click', () => {
-      openEditor = openEditor === item.id ? null : item.id;
-      render();
-      if (openEditor) list.querySelector('.manage-editor input, .manage-editor textarea, .manage-editor select')?.focus();
+      say(feedback, '');
+      openEditor = item.id;
+      expandedCard = `${active}:${item.id}`;
+      editView.open(editor(type, item));
     });
-    if (openEditor === item.id) manageBody.append(editor(type, item));
     return article;
   }
   function editor(type, item) {
@@ -542,12 +544,13 @@ export function publishedManager({ctx, onChange, ...helpers}) {
       el('input', {type: 'date', required: item.expiresOn ? '' : null, value: item.expiresOn || ''}) : null;
     const save = button('Save Changes', null, 'submit');
     const cancel = button('Cancel', 'secondary');
+    cancel.setAttribute('data-edit-cancel', '');
     const editFeedback = status();
     const form = el('form', {class: 'manage-editor'}, el('h4', {}, `Edit ${type.noun.replace(/\b\w/g, letter => letter.toUpperCase())}`), fields,
       expiry ? field('Course Expiry Date', expiry, 'Access ends after this date, India time.') : null,
       covers ? coverGallery(item, 'manage-cover-gallery') : null, covers?.node,
       el('div', {class: 'actions'}, save, cancel), editFeedback);
-    cancel.addEventListener('click', () => { openEditor = null; render(); });
+    cancel.addEventListener('click', () => { openEditor = null; editView.close(); });
     bindForm(form, save, editFeedback, async () => {
       const patch = await values();
       const images = await covers?.upload();
@@ -567,9 +570,10 @@ export function publishedManager({ctx, onChange, ...helpers}) {
         result = await api(`/admin/published/${key === 'freeTests' ? 'tests' : key}/${idPart(item.id)}`, {ctx, auth: true, method: 'PUT',
           json: {...patch, images, expiresOn: expiry?.value || undefined}});
       }
-      openEditor = null;
       say(feedback, result?.warning || `“${item.title}” was updated.`, Boolean(result?.warning));
       await reload();
+      openEditor = null;
+      editView.close();
       onChange?.(key);
     }, 'Saving changes…');
     return form;
@@ -592,7 +596,7 @@ export function publishedManager({ctx, onChange, ...helpers}) {
     body.replaceChildren(list);
   });
   const node = el('div', {class: 'manager'}, tabs,
-    el('div', {class: 'manage-toolbar'}, search, courseFilter, refreshButton), count, feedback, body);
+    el('div', {class: 'manage-toolbar'}, search, courseFilter, refreshButton), feedback, editView.node);
   load();
   return {node, select, reload: () => reload().catch(error => {
     if (error.name !== 'AbortError') say(feedback, `Could not refresh published content: ${error.message}`, true);

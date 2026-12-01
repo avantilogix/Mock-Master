@@ -102,9 +102,11 @@ for (const width of [1280, 390]) {
       const persisted = await openRow(page, title);
       await expect(persisted.getByRole('button', {name: `Show ${title}`, exact: true})).toBeVisible();
       await persisted.getByRole('button', {name: 'Edit', exact: true}).click();
-      await expect(persisted.getByLabel('Course Visibility')).toHaveValue('hide');
-      await persisted.getByLabel('Course Visibility').selectOption('show');
-      await persisted.getByRole('button', {name: 'Save Changes', exact: true}).click();
+      const editor = page.locator('.admin-edit-screen:not([hidden])');
+      await expect(persisted).toBeHidden();
+      await expect(editor.getByLabel('Course Visibility')).toHaveValue('hide');
+      await editor.getByLabel('Course Visibility').selectOption('show');
+      await editor.getByRole('button', {name: 'Save Changes', exact: true}).click();
       await expect(persisted.getByRole('button', {name: `Hide ${title}`, exact: true})).toBeVisible();
       await learner.goto('/#catalog');
       await expect(learner.getByRole('link', {name: `Open course: ${title}`, exact: true})).toBeVisible();

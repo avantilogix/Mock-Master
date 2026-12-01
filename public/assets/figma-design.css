@@ -918,6 +918,17 @@ main:is([data-page="admin"], [data-page="admin-publish-test"]):has(.admin-sectio
   box-shadow: 0 6px 16px rgba(23, 121, 223, .18);
 }
 .publish-test-submit .line-icon { width: 1.15rem; height: 1.15rem; }
+.admin-edit-screen { min-width: 0; }
+.admin-edit-screen > form {
+  display: grid;
+  gap: .85rem;
+  margin: 0;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--surface);
+}
+.admin-edit-screen > form > :is(h3, h4) { margin: 0; color: #173c66; }
 .test-wizard-progress {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

@@ -1,4 +1,5 @@
 import {api} from './services.js';
+import {adminEditorView} from './admin-editor.js';
 import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
 import {folderAncestors, materialFolderBrowser} from './course.js?v=home-course-discovery-v3';
 import {downloadMessage, saveDownload} from './saved-content.js?v=merge-resolved-v1';
@@ -85,7 +86,8 @@ export function showFreeMaterial(main, ctx, id) {
 export function freeMaterialsAdmin(ctx) {
   const list = el('div', {class: 'manage-list'});
   const feedback = status();
-  const content = el('div', {}, list, feedback);
+  const editView = adminEditorView(list);
+  const content = el('div', {}, editView.node, feedback);
   let folders = [];
   let activeFolder = '';
   let uploadFolder;
@@ -119,9 +121,10 @@ export function freeMaterialsAdmin(ctx) {
     if (!item) uploadFolder = folder;
     const save = button(item ? 'Save Changes' : 'Publish Material', null, 'submit');
     const result = status();
+    const actions = el('div', {class: 'actions'}, save);
     const form = el('form', {class: 'manage-editor'}, field('Title', title), field('Folder', folder),
       field(item ? 'Replace PDF (optional)' : 'Choose File', pdf),
-      el('label', {class: 'choice'}, downloads, 'Allow PDF download', permission), save, result);
+      el('label', {class: 'choice'}, downloads, 'Allow PDF download', permission), actions, result);
     bindForm(form, save, result, async () => {
       const name = textValue(title, 'Title');
       const path = `/admin/free-materials${item ? `/${idPart(item.id)}` : ''}`;
@@ -136,10 +139,17 @@ export function freeMaterialsAdmin(ctx) {
       }
       form.reset();
       permission.textContent = downloads.checked ? 'Yes' : 'No';
-      if (item) form.remove();
       say(feedback, item ? 'Material updated.' : 'Material published.');
       await reload();
+      if (item) editView.close();
     }, 'Saving material…');
+    if (item) {
+      const cancel = button('Cancel', 'secondary');
+      cancel.setAttribute('data-edit-cancel', '');
+      cancel.addEventListener('click', () => editView.close());
+      form.prepend(el('h3', {}, 'Edit Free Study Material'));
+      actions.append(cancel);
+    }
     return form;
   };
   const reload = async () => {
@@ -170,11 +180,7 @@ export function freeMaterialsAdmin(ctx) {
             await reload();
             say(feedback, 'Material deleted.');
           }, {question: 'Delete this free study material?'})), rowFeedback);
-        edit.addEventListener('click', () => {
-          const existing = row.querySelector('form');
-          if (existing) existing.remove();
-          else row.append(editor(item));
-        });
+        edit.addEventListener('click', () => { say(feedback, ''); editView.open(editor(item)); });
         return row;
       })), {
         rootLabel: 'Free Study Material', breadcrumbPrefix: [link('Admin', '#admin', 'course-folder-crumb')],
@@ -201,20 +207,24 @@ export function freeMaterialsAdmin(ctx) {
               say(feedback, response.warning || 'Folder and its contents deleted.', Boolean(response.warning));
             }, {label: 'Delete Folder', question: `Delete "${selected.name}" and all its subfolders and PDFs?`})), result);
           edit.addEventListener('click', () => {
-            const existing = selectedActions.querySelector('form');
-            if (existing) { existing.remove(); return; }
+            say(feedback, '');
             const folderName = el('input', {required: '', maxlength: '120', value: selected.name});
             const destination = destinations(selected.parentId, selected.id);
             const save = button('Save Folder', null, 'submit');
-            const form = el('form', {class: 'manage-editor'}, field('Folder Name', folderName),
-              field('Parent Folder', destination), save);
-            bindForm(form, save, result, async () => {
+            const cancel = button('Cancel', 'secondary');
+            cancel.setAttribute('data-edit-cancel', '');
+            cancel.addEventListener('click', () => editView.close());
+            const editFeedback = status();
+            const form = el('form', {class: 'manage-editor'}, el('h3', {}, 'Edit Folder'), field('Folder Name', folderName),
+              field('Parent Folder', destination), el('div', {class: 'actions'}, save, cancel), editFeedback);
+            bindForm(form, save, editFeedback, async () => {
               await api(`/admin/free-materials/folders/${idPart(selected.id)}`, {ctx, auth: true, method: 'PATCH',
                 json: {name: textValue(folderName, 'Folder name'), parentId: destination.value || null}});
               await reload();
+              editView.close();
               say(feedback, 'Folder updated.');
             }, 'Saving folder…');
-            selectedActions.append(form);
+            editView.open(form);
           });
         },
       });

@@ -1,4 +1,5 @@
 import {api} from './services.js';
+import {adminEditorView} from './admin-editor.js';
 import {bindForm, button, el, field, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
 
 const money = amount => new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(amount / 100);
@@ -8,10 +9,10 @@ const dateLabel = iso => new Date(iso).toLocaleString('en-IN', {timeZone: 'Asia/
 export function couponAdmin(ctx) {
   const node = el('div', {class: 'coupon-admin'});
   const list = el('div', {class: 'coupon-list'});
-  const editor = el('div');
   const feedback = status();
   const add = button('Create Coupon');
   const edit = item => {
+    say(feedback, '');
     const code = el('input', {required: '', maxlength: '30', minlength: '3', pattern: '[A-Za-z0-9_-]{3,30}',
       autocomplete: 'off', placeholder: 'e.g. LEARN20', value: item?.code || ''});
     code.disabled = Boolean(item);
@@ -36,7 +37,8 @@ export function couponAdmin(ctx) {
     const save = button(item ? 'Save Coupon' : 'Publish Coupon', null, 'submit');
     const cancel = button('Cancel', 'secondary');
     const message = status();
-    cancel.addEventListener('click', () => editor.replaceChildren());
+    cancel.setAttribute('data-edit-cancel', '');
+    cancel.addEventListener('click', () => editView.close());
     const form = el('form', {class: 'panel coupon-editor'},
       el('h3', {}, item ? `Edit ${item.code}` : 'Create a coupon'),
       el('div', {class: 'coupon-form-grid'}, field('Coupon code', code), field('Discount type', type),
@@ -52,12 +54,11 @@ export function couponAdmin(ctx) {
         enabled: active.checked};
       await api(`/admin/coupons${item ? `/${encodeURIComponent(item.code)}` : ''}`,
         {ctx, auth: true, method: item ? 'PUT' : 'POST', json: body});
-      editor.replaceChildren();
       await reload();
+      editView.close();
       say(feedback, item ? 'Coupon updated.' : 'Coupon published.');
     }, 'Saving coupon…');
-    editor.replaceChildren(form);
-    code.focus();
+    editView.open(form);
   };
   const reload = () => loadInto(list, ctx, async () => {
     const items = await api('/admin/coupons', {ctx, auth: true});
@@ -84,8 +85,9 @@ export function couponAdmin(ctx) {
     }) : [el('p', {class: 'empty'}, 'No coupons yet. Create your first offer to help students start learning.')]));
   });
   add.addEventListener('click', () => edit());
-  node.append(el('div', {class: 'coupon-admin-hero'}, el('span', {class: 'badge'}, 'COURSE OFFERS'),
+  const editView = adminEditorView(el('div', {class: 'coupon-admin-hero'}, el('span', {class: 'badge'}, 'COURSE OFFERS'),
     el('h2', {}, 'Turn ambition into opportunity'),
-    el('p', {}, 'Create limited-time savings with clear dates and controlled redemptions.'), add), editor, feedback, list);
+    el('p', {}, 'Create limited-time savings with clear dates and controlled redemptions.'), add), list);
+  node.append(feedback, editView.node);
   return {node, reload};
 }
