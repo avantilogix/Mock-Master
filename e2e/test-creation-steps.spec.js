@@ -114,8 +114,9 @@ test('JSON-only drafts remain available and invalid review cannot advance to Fin
   await expect(json).toHaveValue(JSON.stringify([{prompt: 'JSON draft?', options: ['Yes', 'No'], answer: 0}]));
 });
 
-test('section-wise folder publishing retains its question-count check and destination', async ({page, request}) => {
-  test.setTimeout(60_000);
+for (const size of [50, 100, 150]) {
+test(`section-wise ${size}-question publishing checks the count and destination`, async ({page, request}) => {
+  test.setTimeout(90_000);
   const created = await request.post('/api/admin/courses', {headers: admin,
     data: {title: `Section wizard ${Date.now()}`, description: 'Section wizard course', price: 10000}});
   const {id} = await created.json();
@@ -126,20 +127,25 @@ test('section-wise folder publishing retains its question-count check and destin
   await page.goto(`/#admin-publish-test/${id}/${folderId}`);
   const panel = page.locator('.publish-test-panel');
   await panel.getByLabel('Test Creation Method').selectOption('sectionwise');
+  const sizeSelect = panel.getByLabel('Section-Wise Mock Size');
+  await expect(sizeSelect.locator('option')).toHaveText([
+    '50 questions · 50 marks', '100 questions · 100 marks', '150 questions · 150 marks', '200 questions · 200 marks',
+  ]);
+  await sizeSelect.selectOption(String(size));
   await panel.getByRole('button', {name: 'Continue to Import File', exact: true}).click();
   const section = panel.locator('.subject-question-card').first();
-  await section.getByLabel('Question File').setInputFiles(questionFile(99));
+  await section.getByLabel('Question File').setInputFiles(questionFile(size - 1));
   await section.getByRole('button', {name: /Import questions for/}).click();
-  await expect(section).toContainText('99 questions imported into');
+  await expect(section).toContainText(`${size - 1} questions imported into`);
   await expect(panel.locator('.test-wizard-title')).toContainText('Step 2');
   await panel.getByRole('button', {name: 'Continue to Review', exact: true}).click();
   await panel.getByRole('button', {name: 'Continue to Final', exact: true}).click();
-  await expect(panel).toContainText('needs exactly 100 imported questions');
+  await expect(panel).toContainText(`needs exactly ${size} imported questions`);
   await expect(panel.locator('.test-wizard-title')).toContainText('Step 3');
   await panel.getByRole('button', {name: 'Back', exact: true}).click();
-  await section.getByLabel('Question File').setInputFiles(questionFile(100));
+  await section.getByLabel('Question File').setInputFiles(questionFile(size));
   await section.getByRole('button', {name: /Import questions for/}).click();
-  await expect(section).toContainText('100 questions imported into');
+  await expect(section).toContainText(`${size} questions imported into`);
   await panel.getByRole('button', {name: 'Continue to Review', exact: true}).click();
   await panel.getByRole('button', {name: 'Continue to Final', exact: true}).click();
   await expect(panel.getByLabel('Course', {exact: false}).first()).toHaveValue(id);
@@ -149,9 +155,10 @@ test('section-wise folder publishing retains its question-count check and destin
   await panel.getByRole('button', {name: 'Publish Test', exact: true}).click();
   const payload = (await submitted).postDataJSON();
   expect(payload.folderId).toBe(folderId);
-  expect(payload.questions).toHaveLength(100);
+  expect(payload.questions).toHaveLength(size);
   expect(payload.live).toBe(false);
   expect(payload.marksPerQuestion).toBe(1);
   expect(payload.attemptsLimit).toBe(0);
   await expect(panel.getByText('Test published.', {exact: true})).toBeVisible();
 });
+}

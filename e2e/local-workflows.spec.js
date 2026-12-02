@@ -1823,27 +1823,68 @@ test('locked course tabs keep their labels on one line on mobile', async ({page}
   }
 });
 
-test('unpurchased course content and tests stay locked for admins in the learner view', async ({page}) => {
+test('admins can discover all available courses and open one without a purchase', async ({page, request}) => {
+  const admin = {Authorization: 'Bearer dummy:+919999999999'};
+  const createdCourses = [];
+  for (let index = 0; index < 4; index++) {
+    const title = `Admin discovery ${Date.now()} ${index}`;
+    const response = await request.post('/api/admin/courses', {headers: admin,
+      data: {title, description: 'Admin discovery course', price: 10000}});
+    expect(response.status()).toBe(201);
+    createdCourses.push({title, id: (await response.json()).id});
+  }
   await page.route('**/api/me', async route => {
     if (route.request().method() !== 'GET') return route.continue();
     const response = await route.fetch();
     await route.fulfill({response, json: {...await response.json(), purchases: []}});
   });
   let protectedRequests = 0;
-  await page.route('**/api/courses/sample-bank-exam', route => {
+  const courseId = createdCourses[0].id;
+  const testResponse = await request.post(`/api/admin/courses/${courseId}/tests`, {headers: admin,
+    data: {title: 'Admin practice', questions: [{prompt: 'Two plus two?', options: ['3', '4'], answer: 1}]}});
+  expect(testResponse.status()).toBe(201);
+  let denyAccess = true;
+  await page.route(`**/api/courses/${courseId}`, route => {
     protectedRequests++;
+    if (denyAccess) return route.fulfill({status: 403, json: {error: 'Access denied.'}});
     return route.continue();
   });
   await signIn(page, '99999 99999');
-  await page.goto('/#course/sample-bank-exam');
+  await page.goto('/#home');
+  for (const course of createdCourses) {
+    await expect(page.locator('.home-course-section .card').filter({hasText: course.title})).toBeVisible();
+  }
+  await page.goto(`/#course/${courseId}`);
   await expect(page.getByRole('button', {name: 'Buy Now', exact: true})).toBeVisible();
   await page.getByRole('tab', {name: 'Content - locked', exact: true}).click();
   await expect(page.locator('.course-content .course-locked-folder')).toBeVisible();
   await page.getByRole('tab', {name: 'Test - locked', exact: true}).click();
   await expect(page.locator('.course-test-panel .course-locked-folder')).toBeVisible();
   expect(protectedRequests).toBe(0);
-  await page.locator('#nav').getByRole('link', {name: 'Admin', exact: true}).click();
-  await expect(page.getByRole('button', {name: /^Courses Course list/})).toBeVisible();
+  await page.getByRole('tab', {name: 'Overview', exact: true}).click();
+  await page.getByRole('button', {name: 'Buy Now', exact: true}).click();
+  await expect(page.locator('.course-purchase-notice')).toContainText('Access denied.');
+  await expect(page.getByRole('tab', {name: 'Content - locked'})).toBeVisible();
+  denyAccess = false;
+  await page.getByRole('button', {name: 'Buy Now', exact: true}).click();
+  await expect(page.getByRole('tab', {name: 'Content', exact: true})).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('heading', {name: 'Study Materials'})).toBeVisible();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByRole('button', {name: 'Download Purchase Receipt'})).toHaveCount(0);
+  await page.getByRole('tab', {name: 'Test', exact: true}).click();
+  await expect(page.getByRole('heading', {name: 'Practice & Live Tests'})).toBeVisible();
+  await page.getByRole('button', {name: /Open test Admin practice/}).click();
+  await page.getByRole('link', {name: 'Start test'}).click();
+  await expect(page.getByText('Two plus two?')).toBeVisible();
+  await page.getByRole('link', {name: 'Back to Course'}).click();
+  await page.getByRole('dialog', {name: 'Submit before leaving?'}).getByRole('button', {name: 'Submit test'}).click();
+  await page.getByRole('button', {name: 'Return to Course'}).click();
+  await expect(page.getByRole('heading', {name: 'Study Materials'})).toBeVisible();
+  await expect(page.getByText('Admin Access', {exact: true})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Download Purchase Receipt'})).toHaveCount(0);
+  expect(protectedRequests).toBeGreaterThan(0);
+  const profile = await (await request.get('/api/me', {headers: admin})).json();
+  expect(profile.purchases).not.toContain(courseId);
 });
 
 test('dummy student sign-in and protected course access', async ({ page, request }) => {

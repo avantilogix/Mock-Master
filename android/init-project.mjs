@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { ConsoleLog, TwaGenerator, TwaManifest } from '@bubblewrap/core';
 
 const target = resolve('android/generated');
-const appVersion = 24;
+const appVersion = 26;
+const razorpayCheckoutVersion = '1.6.41';
 const keystore = process.env.MISSION_SELECTION_KEYSTORE_PATH;
 if (!keystore) throw new Error('Set MISSION_SELECTION_KEYSTORE_PATH.');
 
@@ -13,7 +14,7 @@ const manifest = await TwaManifest.fromWebManifest('https://mission-selection-ba
 manifest.host = 'mission-selection-ba819.web.app';
 manifest.startUrl = '/';
 manifest.name = 'Mission Selection';
-manifest.launcherName = 'Mission';
+manifest.launcherName = 'Mission Selection';
 manifest.packageId = 'com.avantilogix.missionselection';
 manifest.appVersionCode = appVersion;
 manifest.appVersionName = String(appVersion);
@@ -40,6 +41,7 @@ import android.os.Bundle;
 import android.content.SharedPreferences;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -51,10 +53,17 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import com.razorpay.Checkout;
+import com.razorpay.PaymentData;
+import com.razorpay.PaymentResultWithDataListener;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.LinkedHashSet;
 import java.util.Locale;
 
-public class LauncherActivity extends Activity {
+public class LauncherActivity extends Activity implements PaymentResultWithDataListener {
     private static final String HOST = "mission-selection-ba819.web.app";
     private static final String START_URL = "https://" + HOST + "/";
     private static final String OFFLINE_HTML = ${JSON.stringify(offlineHtml)};
@@ -155,6 +164,8 @@ public class LauncherActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setUserAgentString(settings.getUserAgentString() + " MissionSelectionSecureApp/${appVersion}");
+        Checkout.preload(getApplicationContext());
+        webView.addJavascriptInterface(new PaymentBridge(), "MissionSelectionPayments");
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -168,7 +179,12 @@ public class LauncherActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (HOST.equals(uri.getHost()) && "https".equals(uri.getScheme())) return false;
-                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (ActivityNotFoundException error) {
+                    Toast.makeText(LauncherActivity.this, "No app was found to open this link.",
+                            Toast.LENGTH_LONG).show();
+                }
                 return true;
             }
         });
@@ -177,6 +193,86 @@ public class LauncherActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(content);
         webView.loadUrl(START_URL);
+    }
+
+    // Lets the website open Razorpay's native Checkout. Orders are created and payments are
+    // verified by the server; the app only collects the payment.
+    private class PaymentBridge {
+        @JavascriptInterface
+        public void open(String request) {
+            runOnUiThread(() -> startPayment(request));
+        }
+    }
+
+    private void startPayment(String request) {
+        String page = webView.getUrl();
+        if (page == null || !HOST.equals(Uri.parse(page).getHost())) {
+            reportPayment(1, "Payments can only start from the Mission Selection website.");
+            return;
+        }
+        try {
+            JSONObject input = new JSONObject(request);
+            String key = input.getString("key");
+            String orderId = input.getString("order_id");
+            long amount = input.getLong("amount");
+            if (!key.startsWith("rzp_") || !orderId.startsWith("order_") || amount < 100) {
+                throw new JSONException("Invalid payment request.");
+            }
+            String description = input.optString("description", "Course purchase");
+            JSONObject options = new JSONObject();
+            options.put("name", "Mission Selection");
+            options.put("description", description.length() > 100 ? description.substring(0, 100) : description);
+            options.put("currency", "INR");
+            options.put("amount", amount);
+            options.put("order_id", orderId);
+            options.put("theme.color", "#0D57B8");
+            Checkout checkout = new Checkout();
+            checkout.setKeyID(key);
+            checkout.open(this, options);
+        } catch (JSONException | RuntimeException error) {
+            reportPayment(1, "Could not start the payment. Please try again.");
+        }
+    }
+
+    @Override
+    public void onPaymentSuccess(String paymentId, PaymentData data) {
+        try {
+            JSONObject result = new JSONObject();
+            result.put("ok", true);
+            result.put("razorpay_payment_id", paymentId);
+            result.put("razorpay_order_id", data.getOrderId());
+            result.put("razorpay_signature", data.getSignature());
+            sendPaymentResult(result);
+        } catch (JSONException error) {
+            reportPayment(4, "Payment completed but its result could not be read. Contact support with payment ID " + paymentId + ".");
+        }
+    }
+
+    @Override
+    public void onPaymentError(int code, String response, PaymentData data) {
+        String message = response;
+        try {
+            message = new JSONObject(response).getJSONObject("error").getString("description");
+        } catch (JSONException | RuntimeException ignored) {
+            // The SDK sometimes returns plain text instead of Razorpay's JSON error.
+        }
+        reportPayment(code, message);
+    }
+
+    private void reportPayment(int code, String message) {
+        try {
+            JSONObject result = new JSONObject();
+            result.put("ok", false);
+            result.put("code", code);
+            result.put("description", message == null ? "Payment failed." : message);
+            sendPaymentResult(result);
+        } catch (JSONException ignored) {
+            // Building a two-field JSON object cannot realistically fail.
+        }
+    }
+
+    private void sendPaymentResult(JSONObject result) {
+        webView.evaluateJavascript("window.onNativeRazorpayResult && window.onNativeRazorpayResult(" + result + ")", null);
     }
 
     private void finishFileSelection(Uri[] files) {
@@ -277,4 +373,27 @@ await writeFile(androidManifest, manifestSource
   }));
 const checksum = createHash('sha1').update(await readFile(manifestPath)).digest('hex');
 await writeFile(resolve(target, 'manifest-checksum.txt'), checksum);
+
+// Razorpay's native Android SDK (Standard Checkout) comes from Maven Central; keep its callbacks and the
+// website bridge from being stripped or renamed in release builds.
+const moduleGradle = resolve(target, 'app/build.gradle');
+await writeFile(moduleGradle, (await readFile(moduleGradle, 'utf8'))
+  .replace(/(implementation 'com\.google\.androidbrowserhelper:androidbrowserhelper:[^']+')/,
+    (_match, existing) => `${existing}\n        implementation 'com.razorpay:checkout:${razorpayCheckoutVersion}'`)
+  .replace('minifyEnabled true', "minifyEnabled true\n            proguardFiles 'proguard-rules.pro'"));
+const rootGradle = resolve(target, 'build.gradle');
+await writeFile(rootGradle, (await readFile(rootGradle, 'utf8'))
+  .replace(/(allprojects\s*\{\s*repositories\s*\{\s*google\(\))/, '$1\n        mavenCentral()'));
+await writeFile(resolve(target, 'app/proguard-rules.pro'), `-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes JavascriptInterface
+-keepattributes *Annotation*
+-dontwarn com.razorpay.**
+-dontwarn proguard.annotation.**
+-keep class com.razorpay.** {*;}
+-keepclasseswithmembers class * {
+    public void onPayment*(...);
+}
+`);
 console.log(`Generated Mission Selection Android project for ${manifest.packageId}.`);

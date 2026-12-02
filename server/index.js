@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createApp } from './app.js';
 import { dummyVerifier, firebaseVerifier } from './auth.js';
 import { openDatabase } from './database.js';
+import { razorpayGateway } from '../firebase-functions/razorpay.js';
 
 process.umask(0o077);
 const env = process.env;
@@ -29,6 +30,7 @@ const app = createApp({
   adminPhones: (env.ADMIN_PHONES || '').split(',').map(value => value.trim()).filter(Boolean),
   trustLocalProxy: env.TRUST_LOCAL_PROXY === 'true',
   manualPayment: { upiId: env.UPI_ID, payeeName: env.UPI_PAYEE_NAME },
+  razorpay: razorpayGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }),
   videoDir: join(directory, 'videos'),
   authRequestLimit: dummyLogin && env.PLAYWRIGHT_TEST_MODE === '1' ? 1000 : undefined,
 });

@@ -1,4 +1,5 @@
 import {api} from './services.js';
+import {payWithRazorpay} from './razorpay.js';
 import {coverGallery} from './publishing-media.js';
 import {downloadMessage, downloadQuestionPaper, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {bindForm, button, createPaymentDialog, el, entries, expandableSummary, field, firstAttemptScore, formatDate, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
@@ -10,6 +11,8 @@ export const upiReference = control => rule(control, value =>
 const inr = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'});
 export const priceText = paise => inr.format(paise / 100);
 export const owns = (me, id) => me?.purchases?.some(purchase => String(purchase) === String(id));
+
+const adminOpenedCourses = new Set();
 
 function expiryLabel(course) {
   if (!course.expiresOn) return null;
@@ -211,14 +214,15 @@ export function showDashboard(main, ctx, me, userDisplayName) {
         shortcut('play', 'YouTube Videos', 'Watch focused lessons', '#videos', 'rose'),
         shortcut('chat', 'Course Groups', 'Discuss with fellow learners', '#groups', 'blue'))),
     el('section', {class: 'section home-course-section'},
-      el('div', {class: 'section-heading'}, el('h2', {}, me?.purchases?.length ? 'Continue Learning' : 'Popular Courses')),
+      el('div', {class: 'section-heading'}, el('h2', {}, me?.admin ? 'Available Courses' :
+        me?.purchases?.length ? 'Continue Learning' : 'Popular Courses')),
       courses));
   loadInto(courses, ctx, async () => {
     const rows = (await api('/courses', {ctx})).filter(course => !course.expired);
     if (!ctx.current()) return;
     discoveryRows = rows;
     renderDiscovery();
-    const selected = me?.purchases?.length ? rows.filter(course => owns(me, course.id)) : rows.slice(0, 3);
+    const selected = me?.admin ? rows : me?.purchases?.length ? rows.filter(course => owns(me, course.id)) : rows.slice(0, 3);
     courses.replaceChildren(...(selected.length ? selected.map(courseCardWithProfile(me, ctx)) :
       [el('p', {class: 'empty'}, me ? 'No purchased missions yet. Explore the catalog to begin.' : 'Explore available missions and sign in when you are ready.')]));
   });
@@ -856,7 +860,9 @@ function catalogCourseCard(course, index, me) {
 export function showCourse(main, ctx, session, action) {
   const id = action.id;
   const path = `/courses/${idPart(id)}`;
-  const owned = owns(session?.me, id);
+  const purchased = owns(session?.me, id);
+  const adminKey = JSON.stringify([ctx.user?.uid, id]);
+  const owned = purchased || (session?.me?.admin && adminOpenedCourses.has(adminKey));
   const locked = !owned;
   const overviewTab = button('Overview', 'course-tab');
   const contentTab = button('Content', 'course-tab');
@@ -923,13 +929,13 @@ export function showCourse(main, ctx, session, action) {
   });
   const ownedTitle = owned ? el('h1', {class: 'sr-only'}, 'Course') : null;
   main.append(...(ownedTitle ? [ownedTitle] : []), tabs, ...(owned ? [] : [overview]), content, testPanel, paymentDialog);
-  if (owned) content.append(el('span', {class: 'badge'}, 'Purchased · Approved'));
+  if (owned) content.append(el('span', {class: 'badge'}, purchased ? 'Purchased · Approved' : 'Admin Access'));
   content.append(access, reviewPanel);
   testPanel.append(testAccess);
   selectTab(owned ? 'content' : 'overview');
 
   loadInto(access, ctx, async () => {
-    const courses = await api(owned ? '/my-courses' : '/courses', {ctx, auth: owned});
+    const courses = await api(purchased ? '/my-courses' : '/courses', {ctx, auth: purchased});
     const course = courses.find(item => String(item.id) === id && !item.expired);
     if (!course) {
       access.replaceChildren(el('p', {class: 'empty'}, 'This course is no longer listed in the catalog.'));
@@ -963,7 +969,29 @@ export function showCourse(main, ctx, session, action) {
       if (!paymentDialog.open) paymentDialog.showModal();
     };
     const purchase = !owned && !course.expired ? button('Buy Now', 'course-buy-button') : null;
-    purchase?.addEventListener('click', openPayment);
+    purchase?.addEventListener('click', () => {
+      if (!session?.me?.admin) {
+        openPayment();
+        return;
+      }
+      purchaseNotice.hidden = false;
+      run(purchase, purchaseNotice, async () => {
+        await api(path, {ctx, auth: true});
+        if (!ctx.current()) return;
+        adminOpenedCourses.add(adminKey);
+        for (const tab of [contentTab, testTab]) {
+          tab.querySelector('.course-tab-lock')?.remove();
+          tab.removeAttribute('aria-label');
+          tab.removeAttribute('title');
+        }
+        purchaseNotice.hidden = true;
+        purchase.remove();
+        access.className = 'section';
+        showMaterials(access, testAccess, ctx, path, id, action.query, course.title, false);
+        selectTab('content');
+        contentTab.focus();
+      }, 'Opening course…');
+    });
     overview.replaceChildren(cover,
       el('div', {class: 'course-overview-details'},
         el('h1', {}, course.title),
@@ -984,8 +1012,8 @@ export function showCourse(main, ctx, session, action) {
         link('Explore Active Courses', '#catalog', 'button secondary'));
     } else if (owned) {
       access.className = 'section';
-      showMaterials(access, testAccess, ctx, path, id, action.query, course.title);
-      if (owned) {
+      showMaterials(access, testAccess, ctx, path, id, action.query, course.title, Boolean(purchased));
+      if (purchased) {
         content.append(reviewPanel);
         showReviewForm();
       }
@@ -1072,7 +1100,7 @@ export function showCourse(main, ctx, session, action) {
   }
 }
 
-function showMaterials(access, testAccess, ctx, path, id, query, title) {
+function showMaterials(access, testAccess, ctx, path, id, query, title, showReceipt = true) {
   loadInto(access, ctx, async () => {
     const {tests, books, videos = [], folders = [], messages} = await api(path, {ctx, auth: true});
     const receipt = button('Download Purchase Receipt', 'secondary');
@@ -1095,7 +1123,7 @@ function showMaterials(access, testAccess, ctx, path, id, query, title) {
     const studyPanel = panel('Study Materials', courseContent);
     studyPanel.classList.add('course-study-panel');
     access.replaceChildren(studyPanel,
-      panel('Course Documents', el('div', {class: 'actions'}, receipt), receiptFeedback),
+      ...(showReceipt ? [panel('Course Documents', el('div', {class: 'actions'}, receipt), receiptFeedback)] : []),
       discussion);
     testAccess.replaceChildren(panel('Practice & Live Tests', testsContent));
   });
@@ -1171,7 +1199,7 @@ export function showCourseDiscussion(main, ctx, id) {
 
 function showManualPayment(target, ctx, session, course, path, action) {
   loadInto(target, ctx, async () => {
-    const {amount, credits = 0, payment, order} = await api(`${path}/payment`, {ctx, auth: true});
+    const {amount, credits = 0, payment, order, onlinePayment = false} = await api(`${path}/payment`, {ctx, auth: true});
     if (order?.status === 'pending') {
       const refresh = button('Check Approval Status', 'secondary');
       const feedback = status();
@@ -1237,10 +1265,37 @@ function showManualPayment(target, ctx, session, course, path, action) {
       el('p', {class: 'muted'}, 'Unlock a little extra savings on your next step.'),
       el('div', {class: 'coupon-entry'}, coupon, apply), remove, couponFeedback,
       el('small', {class: 'muted'}, 'One use per student. Availability is confirmed again when you submit payment.'));
+    const onlineButton = button('Pay online', null, 'button');
+    const onlineFeedback = status();
+    const onlinePanel = el('section', {class: 'checkout-coupon online-payment', 'aria-label': 'Pay online'},
+      el('strong', {}, 'Pay online with Razorpay'),
+      el('p', {class: 'muted'}, 'Cards, UPI, net banking and wallets. Your course unlocks as soon as the payment is confirmed.'),
+      onlineButton, onlineFeedback);
+    const syncOnlinePayment = () => {
+      onlinePanel.hidden = !onlinePayment || quote.amount < 100;
+      onlineButton.textContent = `Pay ${priceText(quote.amount)} online`;
+    };
+    syncOnlinePayment();
+    onlineButton.addEventListener('click', () => run(onlineButton, onlineFeedback, async () => {
+      if (quoting || !quoteValid) throw new Error('Apply or remove the coupon to confirm the amount before paying.');
+      // A native modal dialog renders above Razorpay's overlay, so hide it while Checkout is open.
+      const dialog = target.closest('dialog');
+      try {
+        await payWithRazorpay({ctx, courseId: course.id, couponCode: quote.couponCode, useCredits: useCredits.checked,
+          expectedAmount: quote.amount, onOpen: () => dialog?.close(),
+          onFailed: message => say(onlineFeedback, message, true)});
+      } catch (error) {
+        if (dialog && !dialog.open && dialog.isConnected) dialog.showModal();
+        throw error;
+      }
+      await action.refreshProfile(session);
+      action.purchased(course.title);
+    }, 'Starting secure payment…'));
     const updateAmount = () => {
       const due = quote.amount;
       amountMessage.textContent = `Amount to pay: ${priceText(due)}`;
       payTitle.textContent = `Pay ${priceText(due)}`;
+      syncOnlinePayment();
       breakdown.replaceChildren(el('dt', {}, 'Course price'), el('dd', {}, priceText(quote.originalAmount)),
         el('dt', {}, quote.couponCode ? `Coupon · ${quote.couponCode}` : 'Coupon savings'),
         el('dd', {class: 'coupon-saving'}, `− ${priceText(quote.discountAmount)}`),
@@ -1259,7 +1314,7 @@ function showManualPayment(target, ctx, session, course, path, action) {
       if (quoting) return;
       quoting = true;
       paymentGrid.hidden = true;
-      submit.disabled = apply.disabled = remove.disabled = useCredits.disabled = true;
+      submit.disabled = apply.disabled = remove.disabled = useCredits.disabled = onlineButton.disabled = true;
       quoteValid = false;
       try {
         quote = await api(`${path}/checkout`, {ctx, auth: true, method: 'POST',
@@ -1270,7 +1325,7 @@ function showManualPayment(target, ctx, session, course, path, action) {
       } finally {
         quoting = false;
         remove.hidden = quoteValid && !quote.couponCode;
-        apply.disabled = remove.disabled = useCredits.disabled = false;
+        apply.disabled = remove.disabled = useCredits.disabled = onlineButton.disabled = false;
         submit.disabled = !quoteValid || (quote.amount > 0 && !payment.configured);
       }
     };
@@ -1313,6 +1368,7 @@ function showManualPayment(target, ctx, session, course, path, action) {
           el('p', {class: 'muted'}, payment.configured ? `Use your preferred UPI app to pay ${payment.payeeName}.` :
             'Payments are being configured. A coupon or credits must cover the full amount to submit.'))),
       couponPanel,
+      onlinePanel,
       paymentGrid,
       el('div', {class: 'payment-form-panel'}, el('span', {}, '2'),
         el('div', {}, el('h3', {}, 'Submit Payment Proof'), form))));

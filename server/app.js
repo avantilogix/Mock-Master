@@ -23,6 +23,7 @@ import { registerVisibilityRoutes, visibilityInput } from '../firebase-functions
 import {courseAnalytics, emailInput} from '../firebase-functions/course-analytics.js';
 import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from '../firebase-functions/result-pdf.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, registerCouponAdmin, sqliteCoupons} from '../firebase-functions/coupons.js';
+import {razorpayCheckoutFields, requireOrderAmount, requireRazorpay, requireValidSignature} from '../firebase-functions/razorpay.js';
 
 function text(value, label, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(422, `${label} is required (maximum ${max} characters).`);
@@ -81,7 +82,7 @@ async function buildReceiptPdf({student, order, course}) {
   page.drawText(`INR ${(order.amount/100).toFixed(2)}`,{x:470,y:545,size:12,font:bold,color:blue});
   page.drawText('Total Paid',{x:410,y:507,size:10,font:bold});
   page.drawText(`INR ${(order.amount/100).toFixed(2)}`,{x:470,y:507,size:12,font:bold,color:blue});
-  page.drawText(`Method  UPI / Manual Approval`,{x:38,y:425,size:10,font:regular});
+  page.drawText(`Method  ${String(order.payment || '').startsWith('razorpay:') ? 'Razorpay (Online)' : 'UPI / Manual Approval'}`,{x:38,y:425,size:10,font:regular});
   page.drawText(`Transaction  ${order.transaction_ref || order.transactionRef || '—'}`,{x:38,y:402,size:10,font:regular});
   page.drawText('Status  APPROVED',{x:38,y:379,size:10,font:bold,color:rgb(.05,.45,.28)});
   if (order.coupon_code) {
@@ -93,7 +94,7 @@ async function buildReceiptPdf({student, order, course}) {
   return Buffer.from(await pdf.save());
 }
 
-export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, adminUids = [], adminPhones = [],
+export function createApp({ db, verifyToken, manualPayment = {}, razorpay = null, firebase = {}, adminUids = [], adminPhones = [],
   trustLocalProxy = false,
   videoDir = join(tmpdir(), 'mock-master-videos'), dummyLogin = false, authRequestLimit = 120 }) {
   const app = express();
@@ -452,7 +453,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
       payment_note AS note, review_note AS reviewNote, submitted_at AS submittedAt FROM orders
       WHERE uid=? AND course=?`, req.user.uid, id);
     const credits = one('SELECT credits FROM referrals WHERE uid=?', req.user.uid)?.credits || 0;
-    res.json({ amount: price, credits, payment: { ...runtimePayment(), qr: `/api/courses/${id}/payment-qr` }, order });
+    res.json({ amount: price, credits, onlinePayment: Boolean(razorpay), payment: { ...runtimePayment(), qr: `/api/courses/${id}/payment-qr` }, order });
   });
   api.post('/courses/:id/checkout', paymentLimit, async (req, res) => {
     const course = courseForSale(req.params.id);
@@ -507,6 +508,61 @@ export function createApp({ db, verifyToken, manualPayment = {}, firebase = {}, 
     });
     res.status(201).json({id: orderId, ...totals, couponCode: code,
       status: 'pending', reference: reference || (code ? 'COUPON' : 'CREDITS'), submittedAt});
+  });
+  api.post('/create-order', paymentLimit, async (req, res) => {
+    const gateway = requireRazorpay(razorpay);
+    if (typeof req.body?.courseId !== 'string') fail(422, 'Choose a course to purchase.');
+    const course = courseForSale(req.body.courseId);
+    const { uid } = req.user;
+    if (owns(uid, course.id)) fail(409, 'You already own this course.');
+    if (one("SELECT 1 FROM orders WHERE uid=? AND course=? AND payment_status='pending'", uid, course.id)) {
+      fail(409, 'A payment request is already waiting for admin review.');
+    }
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
+    const discount = code ? couponDiscount(coupons.get(code), coupons.used(code, uid), course.price) : 0;
+    const credits = one('SELECT credits FROM referrals WHERE uid=?', uid)?.credits || 0;
+    const totals = checkoutAmounts(course.price, discount, credits, req.body?.useCredits);
+    checkQuotedAmount(req.body?.expectedAmount, totals.amount);
+    requireOrderAmount(totals.amount);
+    const order = await gateway.createOrder({ amount: totals.amount, notes: { uid, course: course.id } });
+    run(`INSERT INTO razorpay_orders (id, uid, course, amount, original_amount, credits_used, coupon_code, discount_amount, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, order.id, uid, course.id, totals.amount, course.price, totals.creditsUsed,
+    code, totals.discountAmount, new Date().toISOString());
+    res.status(201).json({ order_id: order.id, amount: order.amount, currency: order.currency,
+      key_id: gateway.keyId, description: course.title });
+  });
+  api.post('/verify-payment', paymentLimit, (req, res) => {
+    const gateway = requireRazorpay(razorpay);
+    const fields = razorpayCheckoutFields(req.body);
+    requireValidSignature(gateway, fields);
+    const { uid } = req.user;
+    const pending = one('SELECT * FROM razorpay_orders WHERE id=? AND uid=?', fields.orderId, uid);
+    if (!pending) fail(404, 'Payment order not found.');
+    if (pending.status === 'paid') {
+      if (pending.payment_id !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
+      return res.json({ success: true, status: 'approved' });
+    }
+    transaction(() => {
+      const now = new Date().toISOString();
+      if (!owns(uid, pending.course)) {
+        const existing = one('SELECT id FROM orders WHERE uid=? AND course=?', uid, pending.course);
+        const orderId = existing?.id || randomUUID();
+        if (pending.credits_used) run('UPDATE referrals SET credits=MAX(credits-?, 0) WHERE uid=?', pending.credits_used, uid);
+        if (pending.coupon_code && !coupons.used(pending.coupon_code, uid)) coupons.reserve(pending.coupon_code, uid, orderId);
+        run(`INSERT INTO orders (id, uid, course, amount, original_amount, credits_used, coupon_code, discount_amount,
+          payment_status, transaction_ref, payment_note, submitted_at, payment, reviewed_at, reviewed_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, 'Razorpay', ?, ?, ?, 'razorpay')
+          ON CONFLICT (uid, course) DO UPDATE SET amount=excluded.amount, original_amount=excluded.original_amount,
+            credits_used=excluded.credits_used, coupon_code=excluded.coupon_code, discount_amount=excluded.discount_amount,
+            payment=excluded.payment, payment_status='approved', transaction_ref=excluded.transaction_ref,
+            payment_note=excluded.payment_note, submitted_at=excluded.submitted_at, review_note='',
+            reviewed_at=excluded.reviewed_at, reviewed_by='razorpay'`,
+        orderId, uid, pending.course, pending.amount, pending.original_amount, pending.credits_used, pending.coupon_code,
+        pending.discount_amount, fields.paymentId, now, `razorpay:${fields.paymentId}`, now);
+      }
+      run("UPDATE razorpay_orders SET status='paid', payment_id=? WHERE id=?", fields.paymentId, pending.id);
+    });
+    res.json({ success: true, status: 'approved' });
   });
   api.get('/ebooks/:id/payment', (req, res) => {
     const book = one('SELECT id, title, price FROM ebooks WHERE id=? AND archived=0', req.params.id);

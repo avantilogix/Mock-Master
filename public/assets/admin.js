@@ -670,8 +670,11 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const marksPerQuestion = el('input', {type: 'number', min: '0.25', max: '10', step: '0.25', value: '1'});
   const negativeMark = el('input', {type: 'number', min: '0', max: '5', step: '0.25', value: '0'});
   const sectionWiseSize = el('select', {},
+    el('option', {value: '50'}, '50 questions · 50 marks'),
     el('option', {value: '100'}, '100 questions · 100 marks'),
+    el('option', {value: '150'}, '150 questions · 150 marks'),
     el('option', {value: '200'}, '200 questions · 200 marks'));
+  sectionWiseSize.value = '100';
   const sectionWiseSizeField = field('Section-Wise Mock Size', sectionWiseSize,
     'Upload questions separately for each subject. The combined test must contain exactly the selected number of questions, at 1 mark each.');
   sectionWiseSizeField.hidden = true;

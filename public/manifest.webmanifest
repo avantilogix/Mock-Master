@@ -1,7 +1,7 @@
 {
   "id": "/",
   "name": "Mission Selection",
-  "short_name": "Mission",
+  "short_name": "Mission Selection",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

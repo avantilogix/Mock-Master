@@ -5,7 +5,7 @@ import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
-import { defineString } from 'firebase-functions/params';
+import { defineSecret, defineString } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
 import QRCode from 'qrcode';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
@@ -27,6 +27,7 @@ import {courseAnalytics, emailInput} from './course-analytics.js';
 import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from './result-pdf.js';
 import {courseTestView} from './course-test-view.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, firebaseCoupons, registerCouponAdmin} from './coupons.js';
+import {razorpayCheckoutFields, razorpayGateway, requireOrderAmount, requireRazorpay, requireValidSignature} from './razorpay.js';
 
 initializeApp();
 
@@ -44,6 +45,8 @@ const isAdmin = (uid, phone) => parameterValue(adminUidsParameter).split(',').ma
   parameterValue(adminPhonesParameter).split(',').map(normalizePhone).filter(Boolean).includes(normalizePhone(phone));
 const upiIdParameter = defineString('UPI_ID', { default: '' });
 const upiPayeeNameParameter = defineString('UPI_PAYEE_NAME', { default: '' });
+const razorpayKeyIdParameter = defineString('RAZORPAY_KEY_ID', { default: '' });
+const razorpayKeySecret = defineSecret('RAZORPAY_KEY_SECRET');
 const firebaseProjectIdParameter = defineString('PUBLIC_PROJECT_ID', { default: '' });
 const firebaseApiKeyParameter = defineString('PUBLIC_API_KEY', { default: '' });
 const firebaseAuthDomainParameter = defineString('PUBLIC_AUTH_DOMAIN', { default: '' });
@@ -91,7 +94,7 @@ async function buildReceiptPdf({student,order,course}) {
   page.drawRectangle({x:38,y:500,width:519,height:104,color:rgb(.96,.98,1),borderColor:rgb(.78,.86,.95),borderWidth:1});
   page.drawText(course.title,{x:55,y:545,size:12,font:bold});
   page.drawText(`INR ${(order.amount/100).toFixed(2)}`,{x:470,y:545,size:12,font:bold,color:blue});
-  page.drawText('Method  UPI / Manual Approval',{x:38,y:425,size:10,font:regular});
+  page.drawText(`Method  ${String(order.payment || '').startsWith('razorpay:') ? 'Razorpay (Online)' : 'UPI / Manual Approval'}`,{x:38,y:425,size:10,font:regular});
   page.drawText(`Transaction  ${order.transactionRef||'—'}`,{x:38,y:402,size:10,font:regular});
   page.drawText('Status  APPROVED',{x:38,y:379,size:10,font:bold,color:rgb(.05,.45,.28)});
   if (order.couponCode) {
@@ -206,6 +209,10 @@ function createApp() {
   const authLimit = limit(120);
   const paymentLimit = limit(20);
   const coupons = firebaseCoupons(db, value);
+  const gateway = () => razorpayGateway({
+    keyId: parameterValue(razorpayKeyIdParameter),
+    keySecret: razorpayKeySecret.value() || process.env.RAZORPAY_KEY_SECRET,
+  });
   const demoLimit = limit(60);
   let documentJobs = 0;
   async function processDocument(operation) {
@@ -642,6 +649,7 @@ function createApp() {
       downloadsEnabled: Boolean(selected.downloadsEnabled),
       amount: price,
       credits: referral?.credits || 0,
+      onlinePayment: Boolean(gateway()),
       payment: { ...await paymentDetails(), qr: `/api/courses/${id}/payment-qr` },
       order: item ? {
         id: item.id,
@@ -740,6 +748,77 @@ function createApp() {
       });
     });
     res.status(201).json(result);
+  });
+  api.post('/create-order', paymentLimit, async (req, res) => {
+    const razorpay = requireRazorpay(gateway());
+    if (typeof req.body?.courseId !== 'string' || !req.body.courseId) fail(422, 'Choose a course to purchase.');
+    const selected = await courseForSale(req.body.courseId);
+    requireActive(selected);
+    const { uid } = req.user;
+    const existingOrders = (await db.collection('orders').where('uid', '==', uid).where('course', '==', selected.id).get())
+      .docs.map(value);
+    if (existingOrders.some(approvedCourseOrder)) fail(409, 'You already own this course.');
+    if (existingOrders.some(order => order.paymentStatus === 'pending' || legacyCourseOrder(order))) {
+      fail(409, 'A payment request is already waiting for admin review.');
+    }
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
+    const redemption = code ? await coupons.read(code, uid) : null;
+    const discount = code ? couponDiscount(redemption.coupon, redemption.used, selected.price) : 0;
+    const referral = value(await db.collection('referrals').doc(uid).get());
+    const totals = checkoutAmounts(selected.price, discount, Number(referral?.credits || 0), req.body?.useCredits);
+    checkQuotedAmount(req.body?.expectedAmount, totals.amount);
+    requireOrderAmount(totals.amount);
+    const order = await razorpay.createOrder({ amount: totals.amount, notes: { uid, course: selected.id } });
+    await db.collection('razorpayOrders').doc(order.id).create({
+      uid, course: selected.id, amount: totals.amount, originalAmount: selected.price, creditsUsed: totals.creditsUsed,
+      couponCode: code, discountAmount: totals.discountAmount, status: 'created', paymentId: '',
+      createdAt: new Date().toISOString(),
+    });
+    res.status(201).json({ order_id: order.id, amount: order.amount, currency: order.currency,
+      key_id: razorpay.keyId, description: selected.title });
+  });
+  api.post('/verify-payment', paymentLimit, async (req, res) => {
+    const razorpay = requireRazorpay(gateway());
+    const fields = razorpayCheckoutFields(req.body);
+    requireValidSignature(razorpay, fields);
+    const { uid } = req.user;
+    const pendingRef = db.collection('razorpayOrders').doc(fields.orderId);
+    const orders = db.collection('orders');
+    const referralRef = db.collection('referrals').doc(uid);
+    await db.runTransaction(async transaction => {
+      const pending = value(await transaction.get(pendingRef));
+      if (!pending || pending.uid !== uid) fail(404, 'Payment order not found.');
+      if (pending.status === 'paid') {
+        if (pending.paymentId !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
+        return;
+      }
+      const [orderSnapshots, referralSnapshot, redemption] = await Promise.all([
+        transaction.get(orders.where('uid', '==', uid).where('course', '==', pending.course)),
+        transaction.get(referralRef),
+        pending.couponCode ? coupons.read(pending.couponCode, uid, transaction) : null,
+      ]);
+      const existingOrders = orderSnapshots.docs.map(value);
+      const now = new Date().toISOString();
+      if (!existingOrders.some(approvedCourseOrder)) {
+        const existing = existingOrders.find(order => order.paymentStatus === 'pending' || legacyCourseOrder(order)) ||
+          existingOrders[0];
+        const orderRef = existing ? orders.doc(existing.id) : orders.doc(idFor(uid, pending.course));
+        if (pending.creditsUsed) {
+          const credits = Number(value(referralSnapshot)?.credits || 0);
+          transaction.set(referralRef, { credits: Math.max(credits - pending.creditsUsed, 0) }, { merge: true });
+        }
+        if (redemption?.coupon && !redemption.used) coupons.reserve(transaction, pending.couponCode, uid, orderRef.id, redemption.coupon);
+        transaction.set(orderRef, {
+          uid, course: pending.course, amount: pending.amount, originalAmount: pending.originalAmount,
+          couponCode: pending.couponCode, discountAmount: pending.discountAmount, creditsUsed: pending.creditsUsed,
+          payment: `razorpay:${fields.paymentId}`, paymentStatus: 'approved', transactionRef: fields.paymentId,
+          paymentNote: 'Razorpay', reviewNote: '', submittedAt: now, reviewedAt: now, reviewedBy: 'razorpay',
+          createdAt: existing?.createdAt || now,
+        });
+      }
+      transaction.update(pendingRef, { status: 'paid', paymentId: fields.paymentId, paidAt: now });
+    });
+    res.json({ success: true, status: 'approved' });
   });
   api.get('/ebooks/:id/payment', async (req, res) => {
     const book = value(await db.collection('ebooks').doc(req.params.id).get());
@@ -2115,4 +2194,5 @@ export const api = onRequest({
   region: 'asia-south1',
   memory: '1GiB',
   timeoutSeconds: 300,
+  secrets: [razorpayKeySecret],
 }, createApp());
