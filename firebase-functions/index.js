@@ -27,7 +27,7 @@ import {courseAnalytics, emailInput} from './course-analytics.js';
 import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from './result-pdf.js';
 import {courseTestView} from './course-test-view.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, firebaseCoupons, registerCouponAdmin} from './coupons.js';
-import {razorpayCheckoutFields, razorpayGateway, requireOrderAmount, requireRazorpay, requireValidSignature} from './razorpay.js';
+import {MIN_ORDER_PAISE, razorpayCheckoutFields, razorpayGateway, requireOrderAmount, requireRazorpay, requireValidSignature} from './razorpay.js';
 
 initializeApp();
 
@@ -718,6 +718,7 @@ function createApp() {
       const totals = checkoutAmounts(price, discount, Number(referral?.credits || 0), req.body?.useCredits);
       const {amount: amountDue, creditsUsed} = totals;
       checkQuotedAmount(req.body?.expectedAmount, amountDue);
+      if (gateway() && amountDue >= MIN_ORDER_PAISE) fail(409, 'Pay online to purchase this course.');
       const reference = paymentReference(req.body?.reference);
       if (amountDue > 0 && !details.configured) fail(503, 'Payment details are not configured.');
       if (amountDue > 0 && !reference) fail(422, 'Enter a valid UPI transaction reference (4–80 characters).');

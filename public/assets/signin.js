@@ -26,9 +26,11 @@ function authError(error) {
     'auth/sign-out-failed': 'Your account is disabled, but sign-out failed. Please try again.'
   };
   const raw = String(error.message || '').toLowerCase();
+  const reference = error.code ? ` (${error.code})` : '';
   const detail = /region|country|unsupported sms/i.test(raw)
     ? 'SMS delivery to this mobile number is not available right now. Please contact support.'
-    : messages[error.code] || 'We could not send your code. Please try again or contact support.';
+    : messages[error.code] || `We could not send your code. Please try again or contact support.${reference}`;
+  console.error('Phone sign-in failed:', error.code, error.message);
   return new Error(detail);
 }
 

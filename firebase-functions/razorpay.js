@@ -5,6 +5,8 @@ import { fail } from './documents.js';
 export const MIN_ORDER_PAISE = 100;
 
 export function razorpayGateway({ keyId, keySecret } = {}) {
+  keyId = keyId?.trim();
+  keySecret = keySecret?.trim();
   if (!keyId || !keySecret) return null;
   const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
   return {

@@ -47,6 +47,8 @@ test('online course payment creates a server-priced order and unlocks access onl
   assert.deepEqual(await created1.json(),
     {order_id: 'order_1', amount: 10000, currency: 'INR', key_id: 'rzp_test_key', description: 'Course one'});
 
+  assert.equal((await request('/courses/one/payment', 'student', 'POST', {reference: 'PAYMENT123', expectedAmount: 10000})).status, 409);
+
   const payload = {razorpay_order_id: 'order_1', razorpay_payment_id: 'pay_1', razorpay_signature: sign('order_1', 'pay_1')};
   assert.equal((await request('/verify-payment', 'student', 'POST', {razorpay_order_id: 'order_1'})).status, 400);
   assert.equal((await request('/verify-payment', 'student', 'POST', {...payload, razorpay_signature: sign('order_1', 'pay_x')})).status, 400);

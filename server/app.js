@@ -23,7 +23,7 @@ import { registerVisibilityRoutes, visibilityInput } from '../firebase-functions
 import {courseAnalytics, emailInput} from '../firebase-functions/course-analytics.js';
 import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from '../firebase-functions/result-pdf.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, registerCouponAdmin, sqliteCoupons} from '../firebase-functions/coupons.js';
-import {razorpayCheckoutFields, requireOrderAmount, requireRazorpay, requireValidSignature} from '../firebase-functions/razorpay.js';
+import {MIN_ORDER_PAISE, razorpayCheckoutFields, requireOrderAmount, requireRazorpay, requireValidSignature} from '../firebase-functions/razorpay.js';
 
 function text(value, label, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(422, `${label} is required (maximum ${max} characters).`);
@@ -491,6 +491,7 @@ export function createApp({ db, verifyToken, manualPayment = {}, razorpay = null
       totals = checkoutAmounts(price, discount, Number(referral?.credits || 0), req.body?.useCredits);
       const {amount: amountDue, creditsUsed} = totals;
       checkQuotedAmount(req.body?.expectedAmount, amountDue);
+      if (razorpay && amountDue >= MIN_ORDER_PAISE) fail(409, 'Pay online to purchase this course.');
       if (amountDue > 0 && !runtimePayment().configured) fail(503, 'Payment details are not configured.');
       if (amountDue > 0 && !reference) fail(422, 'Enter a valid UPI transaction reference (4–80 characters).');
       if (creditsUsed) run('UPDATE referrals SET credits=credits-? WHERE uid=? AND credits>=?', creditsUsed, uid, creditsUsed);
