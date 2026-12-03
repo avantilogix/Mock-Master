@@ -18,8 +18,9 @@ export function firebaseVerifier(projectId) {
       issuer: `https://securetoken.google.com/${projectId}`,
       requiredClaims: ['sub', 'iat', 'exp', 'auth_time'],
     });
-    if (payload.firebase?.sign_in_provider !== 'phone' || typeof payload.auth_time !== 'number' ||
-        payload.auth_time > Date.now() / 1000) throw new Error('Expected phone sign-in.');
-    return { uid: payload.sub, phone: payload.phone_number };
+    // Returning users sign in with their username and password; both providers belong to the same verified phone account.
+    if (!['phone', 'password'].includes(payload.firebase?.sign_in_provider) || typeof payload.auth_time !== 'number' ||
+        payload.auth_time > Date.now() / 1000) throw new Error('Expected phone or password sign-in.');
+    return { uid: payload.sub, phone: payload.phone_number, authTime: payload.auth_time };
   };
 }

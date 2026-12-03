@@ -6,6 +6,8 @@ import {courseAnalyticsPanel} from './course-analytics.js';
 import {publishedManager, weekdays} from './admin-manage.js?v=student-results-register-v1';
 import {freeMaterialsAdmin} from './free-materials.js?v=compact-free-material-v1';
 import {couponAdmin} from './coupons.js?v=edit-icon-alignment-v1';
+import {deletionRequestsAdmin} from './deletion-requests.js';
+import {referralRewardAdmin} from './referral-reward.js';
 import {homeBannersAdmin} from './home-banners.js?v=home-banners-v1';
 import {adminContentForm} from './reports.js?v=refresh-icons-v3';
 import {coverPicker} from './publishing-media.js';
@@ -472,11 +474,20 @@ export function showAdmin(main, ctx, folderTarget = null) {
         say(feedback, disabled ? 'Account reactivated.' : 'Account disabled.');
         setTimeout(loadStudents, 350);
       }, 'Updating account…'));
+      const deviceNote = student.device ? el('p', {class: 'muted'},
+        `Signed in on ${student.device.name} · active ${new Date(student.device.seenAt).toLocaleString('en-IN',
+          {timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short'})} IST`) : null;
+      const release = student.device ? button('Sign Out Device', 'secondary student-action') : null;
+      release?.addEventListener('click', () => run(release, feedback, async () => {
+        await api(`/admin/students/${idPart(student.uid)}/device`, {ctx, auth: true, method: 'DELETE'});
+        say(feedback, 'Device signed out. The student can now sign in on any device.');
+        setTimeout(loadStudents, 350);
+      }, 'Signing out device…'));
       return el('article', {class: 'student-control'},
         el('div', {class: 'student-control-details'}, el('strong', {}, student.name || 'Student'),
           el('span', {class: disabled ? 'student-state is-disabled' : 'student-state'}, disabled ? 'Disabled' : 'Active'),
-          el('p', {class: 'muted'}, student.phone)),
-        action, feedback);
+          el('p', {class: 'muted'}, student.phone), deviceNote),
+        action, release, feedback);
     }) : [el('p', {class: 'empty'}, 'No signed-in students yet.')]));
   });
 
@@ -955,6 +966,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const menu = el('div', {class: 'admin-area-grid'});
   const freeMaterials = freeMaterialsAdmin(ctx);
   const coupons = couponAdmin(ctx);
+  const deletionRequests = deletionRequestsAdmin(ctx);
+  const referralReward = referralRewardAdmin(ctx);
   const courseAnalytics = courseAnalyticsPanel(ctx);
   const openList = ({label, managerType, list, add, addLabel, onOpen}) => {
     if (!list) return;
@@ -1053,6 +1066,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
       open: () => openList({label: 'Course Payments', list: findPanel('Payment Approvals')})},
     {label: 'Coupons', description: 'Timed discounts and student redemption limits', icon: 'wallet',
       open: () => openList({label: 'Coupons', list: coupons.node, onOpen: coupons.reload})},
+    {label: 'Referral Credits', description: 'Set the credit students earn per referral', icon: 'gift',
+      open: () => openList({label: 'Referral Credits', list: referralReward.node, onOpen: referralReward.reload})},
     {label: 'E-Books', description: 'Upload and price protected PDF books', icon: 'ebook',
       open: () => openList({label: 'E-Books', list: ebooks, add: findPanel('E-Books'), addLabel: 'Add E-Book'})},
     {label: 'Physical Books', description: 'Inventory and published book list', icon: 'book-stack',
@@ -1063,6 +1078,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
       open: () => openList({label: 'Timetable', managerType: 'schedules', list: manager.node, add: findPanel('Student Timetable'), addLabel: 'Add Timetable Session'})},
     {label: 'Students', description: 'Accounts, activation, and disabling', icon: 'students',
       open: () => openList({label: 'Students', list: findPanel('Student Accounts')})},
+    {label: 'Deletion Requests', description: 'Account deletion requests from the public page', icon: 'students',
+      open: () => openList({label: 'Deletion Requests', list: deletionRequests.node, onOpen: deletionRequests.reload})},
     {label: 'Support', description: 'Student help requests', icon: 'support',
       open: () => openList({label: 'Support', list: findPanel('Support Inbox'), onOpen: loadSupport})},
     {label: 'Social Links', description: 'YouTube, Instagram, and Telegram', icon: 'share',
@@ -1071,8 +1088,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const showOverview = () => {
     const groups = [
       ['Learning', ['Courses', 'Home Banners', 'Mock Tests', 'Free Test Series', 'Study Materials', 'Free Study Material', 'Learning Resources']],
-      ['Commerce', ['Course Payments', 'Coupons', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders']],
-      ['Operations', ['YouTube Videos', 'Timetable', 'Students', 'Support', 'Social Links']],
+      ['Commerce', ['Course Payments', 'Coupons', 'Referral Credits', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders']],
+      ['Operations', ['YouTube Videos', 'Timetable', 'Students', 'Deletion Requests', 'Support', 'Social Links']],
     ];
     menu.replaceChildren(...groups.map(([label, names]) => el('section', {class: 'admin-area-group'},
       el('h2', {}, label),

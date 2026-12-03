@@ -19,8 +19,6 @@ export default defineConfig({
       DATA_DIR: process.env.PLAYWRIGHT_DATA_DIR || './data/playwright-admin-audit-tests',
       HOST: '127.0.0.1',
       PORT: '3011',
-      UPI_ID: 'missionselection@upi',
-      UPI_PAYEE_NAME: 'Mission Selection',
       PLAYWRIGHT_TEST_MODE: '1',
     },
   },

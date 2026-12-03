@@ -1,5 +1,6 @@
 import {test, expect} from '@playwright/test';
 import {signIn, submitExam} from './helpers.js';
+import {legacyOrder, payCourse} from './orders.js';
 
 const admin = {Authorization: 'Bearer dummy:+919999999999'};
 const student = {Authorization: 'Bearer dummy:+919876543210'};
@@ -45,12 +46,9 @@ async function createCourse(page, request, title, visibility) {
   return (await (await request.get('/api/admin/courses', {headers: admin})).json()).find(item => item.title === title).id;
 }
 
+// Analytics needs duplicate references and pending/rejected requests, which only exist as legacy manual orders now.
 async function purchase(request, courseId, headers, reference, approve = true) {
-  const response = await request.post(`/api/courses/${courseId}/payment`, {headers, data: {reference}});
-  expect(response.status()).toBe(201);
-  const order = await response.json();
-  if (approve) expect((await request.post(`/api/admin/payments/${order.id}/approve`, {headers: admin, data: {}})).status()).toBe(204);
-  return order.id;
+  return legacyOrder({headers, course: courseId, status: approve ? 'approved' : 'pending', reference});
 }
 
 for (const width of [1280, 390]) {
@@ -69,8 +67,8 @@ for (const width of [1280, 390]) {
       const hidden = await createCourse(page, request, hiddenTitle, 'hide');
       ids.push(hidden);
       expect((await (await request.get('/api/courses')).json()).some(item => item.id === hidden)).toBe(false);
-      expect((await request.post(`/api/courses/${hidden}/payment`, {headers: student, data: {reference: 'NO-HIDDEN-PURCHASE'}})).status()).toBe(404);
-      await purchase(request, shown, student, `VIS-${width}-${Date.now()}`);
+      expect((await request.post('/api/create-order', {headers: student, data: {courseId: hidden}})).status()).toBe(404);
+      await payCourse(request, shown, student);
       await area(page, 'Courses');
       const row = await openRow(page, title);
       await row.getByRole('button', {name: `Hide ${title}`, exact: true}).click();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {changePasswordForPhoneUser, hasPhoneSignIn, resetPasswordForPhoneUser, verifyPasswordForPhoneUser}
+import {changePasswordForPhoneUser, hasCompletedSignIn, hasPhoneSignIn, resetPasswordForPhoneUser, verifyPasswordForPhoneUser}
   from '../public/assets/password-verification.js';
 
 test('password verification keeps the phone session and clears the separate password session', async () => {
@@ -116,7 +116,15 @@ test('phone-verified login reset updates the same credential and rejects the old
   assert.equal((await sdk.signInWithEmailAndPassword(passwordAuth, user.email, 'new-password')).user.uid, user.uid);
 });
 
-test('password changes require the current phone session and a recent login for reset', async () => {
+test('password sessions count as completed sign-ins but cannot reset a password without OTP', async () => {
+  const user = provider => ({async getIdTokenResult() { return {signInProvider: provider}; }});
+  assert.equal(await hasCompletedSignIn(user('phone')), true);
+  assert.equal(await hasCompletedSignIn(user('password')), true);
+  assert.equal(await hasCompletedSignIn(user('google.com')), false);
+  assert.equal(await hasCompletedSignIn(user(undefined)), false);
+});
+
+test('password resets need a recent phone session; changes also work from a password session', async () => {
   const {sdk, auth, passwordAuth, user} = passwordFixture();
   await assert.rejects(resetPasswordForPhoneUser(sdk, auth, user, 'new-password'),
     {code: 'auth/requires-recent-login'});
@@ -124,13 +132,18 @@ test('password changes require the current phone session and a recent login for 
   user.getIdTokenResult = async () => ({signInProvider: 'password'});
   await assert.rejects(resetPasswordForPhoneUser(sdk, auth, user, 'new-password'),
     {code: 'auth/requires-recent-login'});
-  await assert.rejects(changePasswordForPhoneUser(sdk, auth, passwordAuth, user, 'old-password', 'new-password'),
+  await changePasswordForPhoneUser(sdk, auth, passwordAuth, user, 'old-password', 'new-password');
+  assert.equal((await sdk.signInWithEmailAndPassword(passwordAuth, user.email, 'new-password')).user.uid, user.uid);
+  await sdk.signOut(passwordAuth);
+
+  user.getIdTokenResult = async () => ({signInProvider: 'google.com'});
+  await assert.rejects(changePasswordForPhoneUser(sdk, auth, passwordAuth, user, 'new-password', 'newer-password'),
     {code: 'auth/requires-recent-login'});
   user.getIdTokenResult = async () => ({signInProvider: 'phone'});
   auth.currentUser = {uid: 'another'};
   await assert.rejects(resetPasswordForPhoneUser(sdk, auth, user, 'new-password'),
     {code: 'auth/requires-recent-login'});
-  await sdk.signInWithEmailAndPassword(passwordAuth, user.email, 'old-password');
+  await sdk.signInWithEmailAndPassword(passwordAuth, user.email, 'new-password');
 });
 
 test('profile change does not update if the phone account changes during password verification', async () => {

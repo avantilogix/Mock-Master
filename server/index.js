@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { dummyVerifier, firebaseVerifier } from './auth.js';
 import { openDatabase } from './database.js';
 import { razorpayGateway } from '../firebase-functions/razorpay.js';
+import { e2eGateway } from './test-gateway.js';
 
 process.umask(0o077);
 const env = process.env;
@@ -29,10 +30,12 @@ const app = createApp({
     ...(dummyLogin ? [dummyAdmin] : [])],
   adminPhones: (env.ADMIN_PHONES || '').split(',').map(value => value.trim()).filter(Boolean),
   trustLocalProxy: env.TRUST_LOCAL_PROXY === 'true',
-  manualPayment: { upiId: env.UPI_ID, payeeName: env.UPI_PAYEE_NAME },
-  razorpay: razorpayGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }),
+  razorpay: dummyLogin && env.PLAYWRIGHT_TEST_MODE === '1' ? e2eGateway() :
+    razorpayGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }),
   videoDir: join(directory, 'videos'),
   authRequestLimit: dummyLogin && env.PLAYWRIGHT_TEST_MODE === '1' ? 1000 : undefined,
+  // The local dummy sign-in shares one browser profile across many test accounts, so it opts in explicitly.
+  singleDevice: !dummyLogin || env.SINGLE_DEVICE === 'true',
 });
 app.listen(port, host, () => {
   console.log(`Mission Selection listening on ${host}:${port}`);

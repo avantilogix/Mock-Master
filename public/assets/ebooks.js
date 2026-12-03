@@ -1,11 +1,11 @@
-import {priceText, upiReference} from './course.js?v=merge-resolved-v1';
+import {priceText} from './course.js?v=merge-resolved-v1';
 import {api} from './services.js?v=ist-payment-fixes-final';
 import {payWithRazorpay} from './razorpay.js';
 import {saveControl} from './saved-content.js?v=merge-resolved-v1';
-import {backLink, bindForm, button, createPaymentDialog, el, field, heading, icon, idPart, link, loadInto, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
+import {backLink, button, createPaymentDialog, el, heading, icon, idPart, link, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
 
 export function showEbookStore(main, ctx, action) {
-  main.append(...heading('E-book store', 'Buy protected digital books. Online payments unlock access after confirmation; manual payments require admin approval.'));
+  main.append(...heading('E-book store', 'Buy protected digital books. Pay securely online with Razorpay; your e-book unlocks as soon as the payment is confirmed.'));
   const content = el('div', {class: 'grid ebook-grid'});
   main.append(content);
   loadInto(content, ctx, async () => {
@@ -37,7 +37,7 @@ export function showEbookStore(main, ctx, action) {
             el('div', {class: 'actions ebook-actions'},
               owned ? link('Open E-Book', `#ebook/${idPart(book.id)}`, 'button') :
                 ctx.user ? link(order?.status === 'pending' ? 'View Payment Status' :
-                  rejected ? 'Resubmit Payment' : 'Buy E-Book',
+                  rejected ? 'Pay Again' : 'Buy E-Book',
                   `#ebook/${idPart(book.id)}`, 'button') : action.signInLink('Sign In to Buy'),
               book.demoPages > 0 ? link('Demo', `#ebook-demo/${idPart(book.id)}`, 'button secondary') : null))));
     }));
@@ -46,7 +46,7 @@ export function showEbookStore(main, ctx, action) {
 
 function paymentPanel(target, ctx, book, action) {
   loadInto(target, ctx, async () => {
-    const {payment, order, amount, onlinePayment} = await api(`/ebooks/${idPart(book.id)}/payment`, {ctx, auth: true});
+    const {order, amount, onlinePayment} = await api(`/ebooks/${idPart(book.id)}/payment`, {ctx, auth: true});
     if (order?.status === 'approved') {
       target.replaceChildren(el('div', {class: 'payment-status'},
         el('h2', {}, 'E-Book Unlocked'), el('p', {}, 'Your payment has been approved. Open the reader below.'),
@@ -56,14 +56,9 @@ function paymentPanel(target, ctx, book, action) {
     if (order?.status === 'pending') {
       target.replaceChildren(el('div', {class: 'payment-status pending'},
         el('span', {class: 'status-icon'}, '◷'), el('h2', {}, 'Payment Under Review'),
-        el('p', {}, 'The admin is verifying your UPI transaction. Your e-book will unlock after approval.'),
+        el('p', {}, 'An earlier manual payment is still being verified by the admin. Your e-book will unlock after approval.'),
         el('dl', {class: 'payment-summary'}, el('dt', {}, 'Amount'), el('dd', {}, priceText(amount)),
           el('dt', {}, 'Reference'), el('dd', {}, order.reference))));
-      return;
-    }
-    if (!payment.configured && !onlinePayment) {
-      target.replaceChildren(el('div', {class: 'payment-status'},
-        el('h2', {}, 'Payment Is Being Configured'), link('Contact Support', '#support', 'button secondary')));
       return;
     }
     const onlineFeedback = status();
@@ -79,62 +74,17 @@ function paymentPanel(target, ctx, book, action) {
       }
       action.purchased(book.title);
     }, 'Starting secure payment…'));
-    const onlinePanel = el('section', {class: 'checkout-coupon online-payment', 'aria-label': 'Pay online'},
-      el('strong', {}, 'Pay online with Razorpay'),
-      el('p', {class: 'muted'}, onlinePayment && amount >= 100 ?
-        'Pay securely by UPI, card, net banking or wallet. Your e-book unlocks after confirmation.' :
-        onlinePayment ? 'Online payments require a minimum amount of ₹1.' : 'Online payment is not available right now.'),
-      onlinePayment && amount >= 100 ? onlineButton : null, onlineFeedback);
-    if (!payment.configured) {
-      target.replaceChildren(onlinePanel);
-      return;
-    }
-    const reference = upiReference(el('input', {required: '', maxlength: '80', autocomplete: 'off',
-      placeholder: 'UPI transaction reference'}));
-    const note = el('textarea', {rows: '2', maxlength: '500', placeholder: 'Optional payment note'});
-    const submit = button('Submit for Admin Approval', null, 'submit');
-    const feedback = status();
-    const form = el('form', {}, field('UPI Transaction Reference', reference),
-      field('Payment Note (optional)', note), submit, feedback);
-    bindForm(form, submit, feedback, async () => {
-      await api(`/ebooks/${idPart(book.id)}/payment`, {ctx, auth: true, method: 'POST',
-        json: {reference: textValue(reference, 'UPI transaction reference'), note: note.value.trim()}});
-      say(feedback, 'Payment submitted for admin approval.');
-      paymentPanel(target, ctx, book, action);
-    }, 'Submitting payment…');
-    const methodButtons = el('div', {class: 'payment-methods', role: 'group', 'aria-label': 'Choose payment method'});
-    const methodPanel = el('div');
-    const methods = [];
-    if (payment.configured) {
-      if (payment.method !== 'qr' && payment.upiId) methods.push('upi');
-      if (payment.method === 'qr' || payment.upiId || payment.customQr) methods.push('qr');
-    }
-    const renderMethod = method => {
-      methodButtons.querySelectorAll('button').forEach(button =>
-        button.setAttribute('aria-pressed', String(button.dataset.method === method)));
-      methodPanel.replaceChildren(method === 'upi' ?
-        el('div', {class: 'upi-details'}, el('span', {}, 'UPI ID'),
-          el('strong', {}, payment.upiId), el('small', {}, `Payee: ${payment.payeeName}`)) :
-        el('div', {class: 'qr-card'}, el('img', {src: payment.qr, alt: 'E-Book payment QR code'}),
-          el('strong', {}, payment.payeeName || 'Mission Selection'),
-          el('small', {}, payment.customQr ? 'Scan using any UPI application' : payment.upiId)));
-    };
-    methods.forEach(method => {
-      const control = button(method === 'upi' ? 'Pay by UPI ID' : 'Scan QR Code', 'secondary');
-      control.dataset.method = method;
-      control.addEventListener('click', () => renderMethod(method));
-      methodButtons.append(control);
-    });
-    target.replaceChildren(onlinePanel, el('section', {class: 'manual-payment ebook-payment'},
-      el('div', {class: 'payment-steps'}, el('span', {}, '1'),
-        el('div', {}, el('h2', {}, `Pay ${priceText(amount)}`),
-          el('p', {class: 'muted'}, `Send payment to ${payment.payeeName}.`))),
-      el('div', {class: 'payment-choice'}, methodButtons, methodPanel),
-      el('div', {class: 'payment-form-panel'}, el('span', {}, '2'),
-        el('div', {}, el('h3', {}, 'Submit Payment Proof'), form)),
-      order?.status === 'rejected' ? el('div', {class: 'rejection'},
-        el('strong', {}, 'Payment Not Approved'), el('p', {}, order.reviewNote || 'Please submit correct payment details.')) : null));
-    renderMethod(methods[0]);
+    const canPay = onlinePayment && amount >= 100;
+    target.replaceChildren(
+      order?.status === 'rejected' ? el('div', {class: 'rejection', role: 'alert'},
+        el('strong', {}, 'Earlier Payment Not Approved'),
+        el('p', {}, order.reviewNote || 'You can pay again online below.')) : null,
+      el('section', {class: 'checkout-coupon online-payment', 'aria-label': 'Pay online'},
+        el('strong', {}, 'Pay online with Razorpay'),
+        el('p', {class: 'muted'}, canPay ?
+          'Pay securely by UPI, card, net banking or wallet. Your e-book unlocks as soon as the payment is confirmed.' :
+          onlinePayment ? 'Online payments require a minimum amount of ₹1.' : 'Online payment is not available right now.'),
+        canPay ? onlineButton : link('Contact Support', '#support', 'button secondary'), onlineFeedback));
   });
 }
 

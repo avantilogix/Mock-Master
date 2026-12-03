@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1779df">
+  <meta name="robots" content="index,follow">
+  <title>Delete your account – Mission Selection</title>
+  <meta name="description" content="How to delete your Mission Selection account and what data is removed or kept.">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <style>
+    :root { --blue: #0b4aa8; --accent: #1779df; --ink: #1b2540; --muted: #5a6683; --line: #d8e3f3; --danger: #b3261e; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px/1.55 "Segoe UI", Roboto, Arial, sans-serif; color: var(--ink); background: #f3f7fc; }
+    header { background: linear-gradient(135deg, var(--blue), var(--accent)); color: #fff; padding: 28px 20px; }
+    .wrap { max-width: 760px; margin: 0 auto; }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand img { width: 56px; height: 56px; border-radius: 14px; background: #fff; }
+    h1 { margin: 0; font-size: 1.6rem; }
+    header p { margin: 4px 0 0; opacity: .9; }
+    main { padding: 20px; }
+    section { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin: 0 0 16px; }
+    h2 { margin: 0 0 10px; font-size: 1.15rem; color: var(--blue); }
+    ol, ul { padding-left: 1.25rem; margin: .4rem 0; }
+    li { margin: .35rem 0; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-top: 1px solid var(--line); }
+    th { width: 34%; color: var(--blue); }
+    label { display: block; font-weight: 600; margin: 12px 0 4px; }
+    input, textarea { width: 100%; font: inherit; padding: 11px 12px; border: 1px solid #a9bbd6; border-radius: 10px; }
+    input:focus, textarea:focus, a:focus, button:focus { outline: 3px solid #9cc8ff; outline-offset: 1px; }
+    .hint { color: var(--muted); font-size: .9rem; }
+    .button { display: inline-block; margin-top: 14px; padding: 12px 20px; border: 0; border-radius: 12px; font: inherit; font-weight: 700;
+      color: #fff; background: var(--accent); text-decoration: none; cursor: pointer; }
+    .button.danger { background: var(--danger); }
+    .button[disabled] { opacity: .6; cursor: wait; }
+    #result { margin-top: 12px; font-weight: 600; }
+    #result.error { color: var(--danger); }
+    #result.ok { color: #0b6b3a; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap brand">
+      <img src="/assets/logo.png" alt="" width="56" height="56">
+      <div>
+        <h1>Delete your Mission Selection account</h1>
+        <p>Mission Selection · mock tests, e-books and study material</p>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <section aria-labelledby="in-app">
+      <h2 id="in-app">Option 1 – Delete inside the app</h2>
+      <ol>
+        <li>Open the Mission Selection app and sign in.</li>
+        <li>Go to <strong>Profile → Account &amp; Security → Delete My Account</strong>.</li>
+        <li>Enter your password, type <strong>DELETE</strong> and confirm.</li>
+      </ol>
+      <p>Your account is deleted immediately.</p>
+    </section>
+
+    <section aria-labelledby="otp">
+      <h2 id="otp">Option 2 – Delete online with a mobile OTP</h2>
+      <p>Cannot open the app, or forgot your password? Verify your mobile number with a one-time code and delete the account right away.</p>
+      <a class="button danger" href="/#delete-account">Delete with OTP</a>
+    </section>
+
+    <section aria-labelledby="request">
+      <h2 id="request">Option 3 – Request deletion</h2>
+      <p>If you cannot sign in at all, send a request. We verify that you own the account and delete it within 7 days.</p>
+      <form id="form" novalidate>
+        <label for="phone">Mobile number linked to your account</label>
+        <input id="phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="98765 43210" required>
+        <label for="note">Reason (optional)</label>
+        <textarea id="note" name="note" rows="3" maxlength="500"></textarea>
+        <p class="hint">We may call or message this number to confirm the request.</p>
+        <button class="button" type="submit" id="submit">Send deletion request</button>
+        <p id="result" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section aria-labelledby="data">
+      <h2 id="data">What is deleted and what is kept</h2>
+      <table>
+        <tr><th>Deleted</th><td>Your profile and name, mobile-number link, username and password login, test attempts and progress,
+          discussion messages and reviews, support requests, timetable entries and referral credits.</td></tr>
+        <tr><th>Kept, without your identity</th><td>Payment and order records (amount, date, transaction reference) that we must keep for
+          accounting, tax and refund purposes. They are no longer linked to you.</td></tr>
+        <tr><th>Timing</th><td>In-app and OTP deletion: immediately. Requests: within 7 days after verification.</td></tr>
+        <tr><th>Not reversible</th><td>Purchased courses and e-books on a deleted account cannot be restored.</td></tr>
+      </table>
+      <p class="hint">Questions? Email <a href="mailto:missionselection@gmail.com">missionselection@gmail.com</a> or call <a href="tel:+918347575241">+91 8347575241</a>. Read our <a href="/privacy.html">Privacy Policy</a>.</p>
+    </section>
+  </main>
+  <script>
+    const form = document.getElementById('form');
+    const result = document.getElementById('result');
+    const submit = document.getElementById('submit');
+    function show(message, kind) { result.textContent = message; result.className = kind; }
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const digits = form.phone.value.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
+      if (!/^[6-9]\d{9}$/.test(digits)) { show('Enter the 10-digit mobile number linked to your account.', 'error'); form.phone.focus(); return; }
+      submit.disabled = true;
+      show('Sending…', '');
+      try {
+        const response = await fetch('/api/account-deletion-requests', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({phone: digits, note: form.note.value.trim()}),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(body.error || 'Could not send the request. Please try again later.');
+        show(body.message, 'ok');
+        form.reset();
+      } catch (error) {
+        show(error.message, 'error');
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

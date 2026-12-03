@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import test from 'node:test';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import QRCode from 'qrcode';
 import {createApp} from '../server/app.js';
 import {openDatabase} from '../server/database.js';
 import {checkoutAmounts, couponDiscount, couponInput, firebaseCoupons, INACTIVE_COUPON} from '../firebase-functions/coupons.js';
+import {fakeGateway, payOnline} from './online-payment.js';
 
 const offer = (patch = {}) => ({code: 'LEARN20', discountType: 'percent', discountValue: 20,
   startsAt: '2020-01-01T00:00:00Z', endsAt: '2099-01-01T00:00:00Z',
@@ -28,14 +28,14 @@ test('coupon validation enforces dates, inclusive start, exclusive end, cap and 
     {code: '../invalid'}]) assert.throws(() => couponInput(offer(patch)));
 });
 
-test('course checkout reserves coupons atomically, enforces one use, and releases only on rejection', async t => {
+test('online course payments reserve coupons once per student, enforce the cap, and release only on rejection', async t => {
   const db = openDatabase(':memory:');
   for (const uid of ['admin', 'student', 'other']) db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run(uid, uid);
   for (const id of ['one', 'two']) {
     db.prepare('INSERT INTO courses(id,title,description,price) VALUES (?,?,?,?)').run(id, `Course ${id}`, 'Notes', 10000);
   }
   const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'}),
-    adminUids: ['admin'], manualPayment: {upiId: 'mission@upi', payeeName: 'Mission'}}).listen(0, '127.0.0.1');
+    adminUids: ['admin'], razorpay: fakeGateway()}).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
   const request = (path, uid = 'admin', method = 'GET', body) => fetch(`http://127.0.0.1:${server.address().port}/api${path}`,
@@ -49,27 +49,20 @@ test('course checkout reserves coupons atomically, enforces one use, and release
   assert.equal(checkout.status, 200);
   assert.equal(quote.amount, 8000);
   assert.equal(quote.discountAmount, 2000);
-  assert.match(quote.qr, /^data:image\/svg\+xml;base64,/);
-  const qrText = Buffer.from(quote.qr.split(',')[1], 'base64').toString();
-  assert.equal(qrText, await QRCode.toString(
-    'upi://pay?pa=mission%40upi&pn=Mission&am=80.00&cu=INR&tn=Mission+Selection+Course+one', {type: 'svg', margin: 1}));
+  assert.equal('qr' in quote, false);
   assert.equal(db.prepare('SELECT used_count FROM coupons').get().used_count, 0);
-  const submit = (uid, course = 'one', extra = {}) => request(`/courses/${course}/payment`, uid, 'POST',
-    {couponCode: 'LEARN20', reference: 'PAYMENT123', expectedAmount: 8000, amount: 1, discountAmount: 9999, ...extra});
-  assert.equal((await submit('student', 'one', {expectedAmount: 1})).status, 409);
+  const pay = (uid, course = 'one', extra = {}) => payOnline(request, uid,
+    {courseId: course, couponCode: 'LEARN20', expectedAmount: 8000, amount: 1, discountAmount: 9999, ...extra});
+  assert.equal((await pay('student', 'one', {expectedAmount: 1})).status, 409);
   assert.equal(db.prepare('SELECT used_count FROM coupons').get().used_count, 0);
-  const results = await Promise.all([submit('student'), submit('other')]);
-  assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
-  const winningIndex = results.findIndex(r => r.status === 201);
-  const winner = winningIndex === 0 ? 'student' : 'other';
-  const loser = winner === 'student' ? 'other' : 'student';
-  const order = await results[winningIndex].json();
-  assert.equal(order.amount, 8000);
-  assert.equal((await results[1 - winningIndex].json()).error, INACTIVE_COUPON);
+  assert.equal((await pay('student')).status, 200);
+  const order = db.prepare("SELECT id, amount, coupon_code AS coupon, payment_status AS status FROM orders WHERE uid='student'").get();
+  assert.deepEqual({...order, id: undefined}, {id: undefined, amount: 8000, coupon: 'LEARN20', status: 'approved'});
   assert.equal(db.prepare('SELECT used_count FROM coupons').get().used_count, 1);
-  assert.equal((await request(`/courses/one`, winner)).status, 403);
-  assert.equal((await request(`/admin/payments/${order.id}/approve`, 'admin', 'POST', {})).status, 204);
-  const receipt = await request('/courses/one/receipt.pdf', winner);
+  const full = await pay('other');
+  assert.equal(full.status, 409);
+  assert.equal((await full.json()).error, INACTIVE_COUPON);
+  const receipt = await request('/courses/one/receipt.pdf', 'student');
   assert.equal(receipt.status, 200);
   const pdf = await getDocument({data: new Uint8Array(await receipt.arrayBuffer()), useSystemFonts: true}).promise;
   const page = await pdf.getPage(1);
@@ -77,9 +70,8 @@ test('course checkout reserves coupons atomically, enforces one use, and release
   assert.match(receiptText, /Coupon LEARN20/);
   assert.match(receiptText, /Discount INR 20.00/);
   await pdf.destroy();
-  assert.equal(db.prepare('SELECT used_count FROM coupons').get().used_count, 1);
   assert.equal((await request('/admin/coupons/LEARN20', 'admin', 'PUT', offer({maxUsers: 2}))).status, 200);
-  const repeat = await submit(winner, 'two');
+  const repeat = await pay('student', 'two');
   assert.equal(repeat.status, 409);
   assert.match((await repeat.json()).error, /already redeemed/);
   const paymentList = await (await request('/admin/payments')).json();
@@ -88,22 +80,21 @@ test('course checkout reserves coupons atomically, enforces one use, and release
   assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Payment not received'})).status, 204);
   assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Again'})).status, 409);
   assert.equal(db.prepare('SELECT used_count FROM coupons').get().used_count, 0);
-  assert.equal((await submit(loser)).status, 201);
+  assert.equal((await pay('other')).status, 200);
   assert.equal((await request('/admin/coupons/LEARN20', 'admin', 'PUT', offer({enabled: false}))).status, 200);
-  const inactive = await request('/courses/two/checkout', winner, 'POST', {couponCode: 'LEARN20'});
+  const inactive = await request('/courses/two/checkout', 'student', 'POST', {couponCode: 'LEARN20'});
   assert.equal((await inactive.json()).error, INACTIVE_COUPON);
   assert.equal((await request('/admin/coupons', 'admin', 'POST', offer({code: 'SHORTLIVED'}))).status, 201);
-  assert.equal((await request('/courses/two/checkout', winner, 'POST', {couponCode: 'SHORTLIVED'})).status, 200);
+  assert.equal((await request('/courses/two/checkout', 'student', 'POST', {couponCode: 'SHORTLIVED'})).status, 200);
   assert.equal((await request('/admin/coupons/SHORTLIVED', 'admin', 'PUT',
     offer({code: 'SHORTLIVED', endsAt: '2021-01-01T00:00:00Z'}))).status, 200);
-  const expiredAtSubmit = await request('/courses/two/payment', winner, 'POST',
-    {couponCode: 'SHORTLIVED', reference: 'TOOLATE123'});
+  const expiredAtSubmit = await pay('student', 'two', {couponCode: 'SHORTLIVED', expectedAmount: undefined});
   assert.equal(expiredAtSubmit.status, 409);
   assert.equal((await expiredAtSubmit.json()).error, INACTIVE_COUPON);
   assert.equal(db.prepare("SELECT used_count FROM coupons WHERE code='SHORTLIVED'").get().used_count, 0);
 });
 
-test('coupon-covered course requests and coupons followed by credits still require admin approval', async t => {
+test('coupon-covered and credit-covered course purchases unlock immediately and rejection restores credits', async t => {
   const db = openDatabase(':memory:');
   const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'}), adminUids: ['admin']}).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -114,7 +105,8 @@ test('coupon-covered course requests and coupons followed by credits still requi
   assert.equal((await request('/admin/coupons', 'admin', offer({code: 'FREE100', discountValue: 100}))).status, 201);
   const free = await request('/courses/one/payment', 'student', {couponCode: 'FREE100'});
   assert.equal(free.status, 201);
-  assert.equal((await free.json()).status, 'pending');
+  assert.equal((await free.json()).status, 'approved');
+  assert.equal(db.prepare("SELECT payment_status AS s FROM orders WHERE uid='student'").get().s, 'approved');
   assert.equal((await request('/admin/coupons', 'admin', offer({code: 'FIXED', discountType: 'fixed', discountValue: 2500}))).status, 201);
   db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run('credit', 'credit');
   db.prepare('INSERT INTO referrals(uid,code,credits) VALUES (?,?,?)').run('credit', 'REF123', 75);
@@ -124,8 +116,12 @@ test('coupon-covered course requests and coupons followed by credits still requi
   assert.equal(result.amount, 0);
   assert.equal(result.creditsUsed, 75);
   assert.equal(result.discountAmount, 2500);
-  assert.equal(result.status, 'pending');
+  assert.equal(result.status, 'approved');
   assert.equal(db.prepare("SELECT credits FROM referrals WHERE uid='credit'").get().credits, 0);
+  // Anything that still costs money is refused here and must go through Razorpay.
+  const unpaid = await request('/courses/one/payment', 'other', {});
+  assert.equal(unpaid.status, 409);
+  assert.match((await unpaid.json()).error, /Razorpay/);
   assert.equal((await request(`/admin/payments/${result.id}/reject`, 'admin', {note: 'Cancelled'})).status, 204);
   assert.equal(db.prepare("SELECT credits FROM referrals WHERE uid='credit'").get().credits, 75);
 });

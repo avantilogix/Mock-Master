@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import {createRequire} from 'node:module';
 import {signIn, submitExam} from './helpers.js';
+import {installFakeRazorpayCheckout, legacyOrder, payCourse} from './orders.js';
 
 const sharp = createRequire(import.meta.url)('sharp');
 
@@ -596,6 +597,7 @@ test('learner course tiles hide expired courses and show owned expiry dates', as
     {id: 'active-other', title: 'Active other', price: 12000, description: 'Other', expiresOn: '2028-02-29', expired: false},
   ];
   await page.route('**/api/courses', route => route.fulfill({json: courses}));
+  await page.route('**/api/my-courses', route => route.fulfill({json: courses.filter(course => course.id !== 'active-other')}));
   await page.route('**/api/me', async route => {
     const response = await route.fetch();
     if (route.request().method() !== 'GET' || !response.ok()) return route.fulfill({response});
@@ -711,6 +713,9 @@ test('book reader does not display null when there is no cover gallery', async (
 test('study material reader returns to its containing chapter', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   await page.route('**/api/courses', route => route.fulfill({json: [
+    {id: 'material-course', title: 'Materials course', price: 10000, expired: false},
+  ]}));
+  await page.route('**/api/my-courses', route => route.fulfill({json: [
     {id: 'material-course', title: 'Materials course', price: 10000, expired: false},
   ]}));
   await page.route('**/api/me', async route => {
@@ -1634,7 +1639,7 @@ test('desktop admin sections have one back button and return through each level'
   await page.goto('/#admin');
   const workspaceBack = page.locator('main > .page-heading-row > .page-back');
   await expect(workspaceBack).toBeVisible();
-  for (const label of ['Free Study Material', 'Courses', 'Coming Soon Courses', 'Free Test Series', 'Support']) {
+  for (const label of ['Free Study Material', 'Courses', 'Free Test Series', 'Support']) {
     await page.locator('.admin-area-card').filter({has: page.getByText(label, {exact: true})}).click();
     await expect(workspaceBack).toBeVisible();
     await expect(workspaceBack).toHaveAttribute('aria-label', 'All Areas');
@@ -1658,7 +1663,7 @@ test('mobile home shortcuts remain readable without clipping', async ({page}) =>
     await page.setViewportSize({width, height: 800});
     await page.goto('/#home');
     const descriptions = page.locator('.shortcut-grid .shortcut small');
-    await expect(descriptions).toHaveCount(12);
+    await expect(descriptions).toHaveCount(11);
     for (const description of await descriptions.all()) {
       const layout = await description.evaluate(element => ({
         fontSize: parseFloat(getComputedStyle(element).fontSize),
@@ -1799,7 +1804,7 @@ test('mobile e-book checkout offers Razorpay and unlocks after verification', as
   await expect(page.locator('.pdf-reader')).toBeVisible();
 });
 
-test('e-book checkout retains manual payment and explains when Razorpay is unavailable', async ({page}) => {
+test('e-book checkout is Razorpay-only and explains when Razorpay is unavailable', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   await signIn(page);
   let onlinePayment = true;
@@ -1809,17 +1814,17 @@ test('e-book checkout retains manual payment and explains when Razorpay is unava
   await page.route('**/api/ebook-orders', route => route.fulfill({json: []}));
   await page.route('**/api/ebooks/ebook-example/payment', route => route.fulfill({json: {
     amount: 10000, onlinePayment, order: null,
-    payment: {configured: true, method: 'upi', upiId: 'test@upi', payeeName: 'Test', qr: '/api/payment-qr'},
   }}));
   await page.goto('/#ebook/ebook-example');
   let dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('button', {name: /Pay .* online/i})).toBeVisible();
-  await expect(dialog.getByLabel('UPI Transaction Reference')).toBeVisible();
+  await expect(dialog.getByLabel('UPI Transaction Reference')).toHaveCount(0);
   onlinePayment = false;
   await page.reload();
   dialog = page.getByRole('dialog');
   await expect(dialog.getByText('Online payment is not available right now.')).toBeVisible();
-  await expect(dialog.getByLabel('UPI Transaction Reference')).toBeVisible();
+  await expect(dialog.getByRole('link', {name: 'Contact Support'})).toBeVisible();
+  await expect(dialog.getByLabel('UPI Transaction Reference')).toHaveCount(0);
 });
 
 test('Home and admin hide only the removed shortcuts', async ({page}) => {
@@ -1938,7 +1943,9 @@ test('admin can remove a test with results and hide its course', async ({page, r
   await signIn(page, '99999 99999');
   await page.goto('/#admin');
   await page.getByRole('button', {name: /Mock Tests/}).click();
-  const testCard = page.locator('.manage-item').filter({hasText: title});
+  const testGroup = page.locator('.manage-test-course').filter({hasText: title});
+  await testGroup.locator(':scope > summary').click();
+  const testCard = testGroup.locator('.manage-item').filter({hasText: 'Completed test'});
   await testCard.locator('summary').click();
   await expect(testCard.getByText('1 student attempt')).toBeVisible();
   await testCard.getByRole('button', {name: 'Delete', exact: true}).click();
@@ -1946,7 +1953,7 @@ test('admin can remove a test with results and hide its course', async ({page, r
   await testCard.getByRole('button', {name: 'Yes, Delete'}).click();
   await expect(testCard).toHaveCount(0);
   expect((await request.get(`/api/tests/${testId}`, {headers: admin})).status()).toBe(404);
-  await page.getByRole('button', {name: /All Areas/}).click();
+  await page.locator('[aria-label="All Areas"]:visible').first().click();
   await page.getByRole('button', {name: /^Courses/}).click();
   const courseCard = page.locator('.manage-item').filter({hasText: title});
   await courseCard.locator('summary').click();
@@ -1970,10 +1977,7 @@ test('first test score stays beside start while later attempts reach progress', 
     data: {title: 'First score test', questions: [{prompt: '2 + 2?', options: ['3', '4'], answer: 1}]}});
   const testId = (await madeTest.json()).id;
   expect((await request.get('/api/me', {headers: student})).status()).toBe(200);
-  const payment = await request.post(`/api/courses/${id}/payment`, {headers: student,
-    data: {reference: `TEST${suffix}`}});
-  expect(payment.status()).toBe(201);
-  expect((await request.post(`/api/admin/payments/${(await payment.json()).id}/approve`, {headers: admin, data: {}})).status()).toBe(204);
+  await payCourse(request, id, student);
   for (const answer of [0, 1]) {
     expect((await request.post(`/api/tests/${testId}/start`, {headers: student})).status()).toBe(201);
     expect((await request.post(`/api/tests/${testId}/submit`, {headers: student, data: {answers: [answer]}})).status()).toBe(200);
@@ -2133,31 +2137,30 @@ test('dummy student sign-in and protected course access', async ({ page, request
   expect(direct.status()).toBe(403);
 });
 
-test('student can submit course payment and remain locked until approval', async ({ page, request }) => {
+test('student pays with Razorpay and the course unlocks immediately', async ({ page, request }) => {
+  await installFakeRazorpayCheckout(page);
   const phone = `98765${Date.now().toString().slice(-5)}`;
-  const reference = Date.now().toString().slice(-12);
+  const headers = { Authorization: `Bearer dummy:+91${phone}` };
   await signIn(page, phone);
+  expect((await request.get('/api/courses/sample-bank-exam', { headers })).status()).toBe(403);
   await page.goto('/#course/sample-bank-exam');
   await page.getByRole('button', { name: 'Buy Now' }).first().click();
-  await page.getByLabel('UPI Transaction Reference').fill(reference);
-  await page.getByRole('button', { name: 'Submit for Admin Approval' }).click();
-  await expect(page.getByRole('heading', { name: 'Payment Submitted' })).toBeVisible();
-  const direct = await request.get('/api/courses/sample-bank-exam', {
-    headers: { Authorization: `Bearer dummy:+91${phone}` },
-  });
-  expect(direct.status()).toBe(403);
+  await expect(page.getByLabel('UPI Transaction Reference')).toHaveCount(0);
+  await page.getByRole('button', { name: /Pay .* online/i }).click();
+  await expect(page.getByText('Purchased · Approved')).toBeVisible();
+  expect((await request.get('/api/courses/sample-bank-exam', { headers })).status()).toBe(200);
 });
 
-test('admin can approve a pending course payment and grant only that user', async ({ page, request }) => {
+test('admin can approve a pending legacy course payment and grant only that user', async ({ page, request }) => {
   const phone = `98766${Date.now().toString().slice(-5)}`;
+  const headers = { Authorization: `Bearer dummy:+91${phone}` };
   const reference = Date.now().toString().slice(-12);
   await signIn(page, phone);
+  legacyOrder({ headers, course: 'sample-bank-exam', status: 'pending', reference });
   await page.goto('/#course/sample-bank-exam');
   await page.getByRole('button', { name: 'Buy Now' }).first().click();
-  await page.getByLabel('UPI Transaction Reference').fill(reference);
-  await page.getByRole('button', { name: 'Submit for Admin Approval' }).click();
   await expect(page.getByRole('heading', { name: 'Payment Submitted' })).toBeVisible();
-
+  expect((await request.get('/api/courses/sample-bank-exam', { headers })).status()).toBe(403);
   await signIn(page, '99999 99999');
   await page.goto('/#admin');
   await expect(page.getByRole('heading', { name: 'Admin workspace' })).toBeVisible();
@@ -2248,18 +2251,16 @@ test('course payment approval controls every course resource after refresh and s
   await page.goto('/#catalog');
   await page.getByRole('link', {name: `Open course: ${title}`}).click();
   await page.getByRole('button', {name: 'Buy Now'}).first().click();
-  await expect(page.getByText('Payment Pending', {exact: true})).toBeVisible();
   await expect(page.getByText('Not Purchased', {exact: true})).toBeVisible();
   for (const route of [`book/${id}/${bookId}`, `video/${id}/${videoId}`, `test/${id}/${testId}`]) {
     await page.goto(`/#${route}`);
     await expect(page.getByText('Purchase this course to unlock it.')).toBeVisible();
   }
-  await page.goto(`/#course/${id}`);
+  // A request that is still waiting for review (an older manual payment) unlocks nothing.
   const reference = `UPI${suffix}`;
+  legacyOrder({headers: buyer, course: id, status: 'pending', reference});
+  await page.goto(`/#course/${id}`);
   await page.getByRole('button', {name: 'Buy Now'}).first().click();
-  await page.getByLabel('UPI Transaction Reference').fill(reference);
-  await page.getByLabel('Payment Note').fill('Payment submitted for review');
-  await page.getByRole('button', {name: 'Submit for Admin Approval'}).click();
   await expect(page.getByText('Awaiting Admin Approval')).toBeVisible();
   await page.reload();
   await page.getByRole('button', {name: 'Buy Now'}).first().click();
@@ -2269,11 +2270,10 @@ test('course payment approval controls every course resource after refresh and s
   await signIn(page, '99999 99999');
   await page.goto('/#admin');
   await page.getByRole('button', {name: /Course Payments/}).click();
+  await page.locator('.admin-payment-group').filter({hasText: reference}).locator(':scope > summary').click();
   let payment = page.locator('.payment-request').filter({hasText: reference});
   await payment.locator('summary').first().click();
-  await expect(payment.getByRole('heading', {name: title})).toBeVisible();
-  await expect(payment.getByText(`+91${phone}`)).toBeVisible();
-  await expect(payment.getByText('Payment submitted for review')).toBeVisible();
+  await expect(payment.getByText(`+91${phone}`).first()).toBeVisible();
   await payment.getByLabel('Rejection Reason').fill('Reference not verified');
   await payment.getByRole('button', {name: 'Reject', exact: true}).click();
   await expect(payment.getByText('Request rejected. The student can resubmit payment proof.')).toBeVisible();
@@ -2281,20 +2281,15 @@ test('course payment approval controls every course resource after refresh and s
   await signIn(page, phone);
   await page.goto(`/#course/${id}`);
   await page.getByRole('button', {name: 'Buy Now'}).first().click();
-  await expect(page.getByText('Rejected', {exact: true})).toBeVisible();
+  await expect(page.getByText('Previous payment not approved')).toBeVisible();
   await expect(page.getByText('Reference not verified')).toBeVisible();
   await blocked(buyer);
-  await page.getByLabel('UPI Transaction Reference').fill(`${reference}R`);
-  await page.getByRole('button', {name: 'Submit for Admin Approval'}).click();
-  await expect(page.getByText('Awaiting Admin Approval')).toBeVisible();
-  await signIn(page, '99999 99999');
-  await page.goto('/#admin');
-  await page.getByRole('button', {name: /Course Payments/}).click();
-  payment = page.locator('.payment-request').filter({hasText: `${reference}R`});
-  await payment.locator('summary').first().click();
-  await payment.getByRole('button', {name: 'Approve and Unlock'}).click();
-  await expect(payment.getByText(/is now unlocked/)).toBeVisible();
-
+  await expect(page.getByLabel('UPI Transaction Reference')).toHaveCount(0);
+  await installFakeRazorpayCheckout(page);
+  await page.reload();
+  await page.getByRole('button', {name: 'Buy Now'}).first().click();
+  await page.getByRole('button', {name: /Pay .* online/i}).click();
+  await expect(page.getByText('Purchased · Approved')).toBeVisible();
   await signIn(page, phone);
   await page.goto(`/#course/${id}`);
   await expect(page.getByText('Purchased · Approved')).toBeVisible();
@@ -2335,7 +2330,9 @@ test('course payment approval controls every course resource after refresh and s
   await signIn(page, '99999 99999');
   await page.goto('/#admin');
   await page.getByRole('button', {name: /Course Payments/}).click();
-  payment = page.locator('.payment-request').filter({hasText: `${reference}R`});
+  const approvedGroup = page.locator('.admin-payment-group').filter({hasText: title});
+  if (!await approvedGroup.evaluate(node => node.open)) await approvedGroup.locator(':scope > summary').click();
+  payment = approvedGroup.locator('.payment-request').filter({hasText: phone});
   await payment.locator('summary').first().click();
   await payment.getByLabel('Revocation Reason').fill('Payment reversed');
   await payment.getByRole('button', {name: 'Reject and Revoke Access'}).click();
@@ -2363,11 +2360,7 @@ for (const [layout, width, sources] of [['mobile', 390, ['course', 'series']], [
     const {id: testId} = await testResponse.json();
     const studentHeaders = {Authorization: 'Bearer dummy:+919876543210'};
     await request.get('/api/me', {headers: studentHeaders});
-    const payment = await request.post(`/api/courses/${courseId}/payment`, {headers: studentHeaders,
-      data: {reference: `PAPER${Date.now()}`}});
-    expect(payment.status()).toBe(201);
-    expect((await request.post(`/api/admin/payments/${(await payment.json()).id}/approve`,
-      {headers, data: {}})).status()).toBe(204);
+    await payCourse(request, courseId, studentHeaders);
     await signIn(page, '99999 99999');
     const studentContext = await context.browser().newContext({baseURL: 'http://127.0.0.1:3011',
       viewport: {width, height: 844}});
@@ -2385,7 +2378,8 @@ for (const [layout, width, sources] of [['mobile', 390, ['course', 'series']], [
         await student.reload();
         await student.getByRole('button', {name: `Open tests for ${courseTitle}`, exact: true}).click();
       }
-      return student.locator('.test-series-row').filter({hasText: title});
+      await student.getByRole('button', {name: `Open test ${title}, 1 question`}).click();
+      return student.locator('.test-folder-card').filter({hasText: title});
     };
     const setPermission = async enabled => {
       await page.goto('/#admin');
@@ -2779,12 +2773,7 @@ test('admin can create, edit and delete course content folders locally', async (
   expect(content.books.find(item => item.title === bookName).chapter).toBe('');
   expect(content.videos.find(item => item.title === videoName).chapter).toBe('');
   const learnerPhone = `98768${String(suffix).slice(-5)}`;
-  const payment = await request.post('/api/courses/sample-bank-exam/payment', {
-    headers: {Authorization: `Bearer dummy:+91${learnerPhone}`}, data: {reference: `FOLDER${suffix}`},
-  });
-  expect(payment.status()).toBe(201);
-  const {id: paymentId} = await payment.json();
-  expect((await request.post(`/api/admin/payments/${paymentId}/approve`, {headers})).status()).toBe(204);
+  await payCourse(request, 'sample-bank-exam', {Authorization: `Bearer dummy:+91${learnerPhone}`});
   await signIn(page, learnerPhone);
   await page.goto('/#course/sample-bank-exam');
   await page.getByRole('tab', {name: 'Content'}).click();
@@ -2858,11 +2847,13 @@ test('Free Tests are removed while other public learning resources remain availa
 
   await signIn(page);
   await page.goto('/#home');
-  await expect(page.getByRole('link', {name: /Free Tests/})).toHaveCount(0);
-  await expect(page.getByRole('link', {name: /Test Series/})).toBeVisible();
+  // The old "Free Tests" learning-resource section stays removed; the separate Free Test Series feature remains.
+  await expect(page.getByRole('link', {name: /^Free Tests/})).toHaveCount(0);
+  await expect(page.locator('a[href="#test-series"]')).toBeVisible();
+  await expect(page.locator('a[href="#free-tests"]')).toBeVisible();
   await expect(page.getByRole('link', {name: /Previous Year Questions/})).toBeVisible();
   await page.goto('/#free-tests');
-  await expect(page.getByRole('heading', {name: 'Page not found'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Free test series'})).toBeVisible();
   await page.goto('/#syllabus');
   await expect(page.getByRole('heading', {name: 'Syllabus', exact: true})).toBeVisible();
   await expect(page.getByRole('heading', {name: title})).toBeVisible();

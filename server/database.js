@@ -105,6 +105,11 @@ export function openDatabase(path) {
       amount INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'created', payment_id TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS razorpay_physical_orders (
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, book TEXT NOT NULL REFERENCES physical_books,
+      quantity INTEGER NOT NULL, amount INTEGER NOT NULL, address TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'created', payment_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS videos (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
       video_id TEXT NOT NULL, course TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
@@ -131,6 +136,12 @@ export function openDatabase(path) {
       active INTEGER NOT NULL DEFAULT 1, UNIQUE (uid, test, id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS student_schedules_uid ON student_schedules (uid);
+    CREATE TABLE IF NOT EXISTS account_deletion_requests (
+      id TEXT PRIMARY KEY, phone TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'completed', 'rejected')),
+      resolution TEXT NOT NULL DEFAULT '', resolution_note TEXT NOT NULL DEFAULT '', resolved_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT ''
+    ) STRICT;
   `);
   if (db.prepare('PRAGMA table_info(course_folders)').all().find(column => column.name === 'course').notnull) {
     db.exec('BEGIN IMMEDIATE');
@@ -184,6 +195,9 @@ export function openDatabase(path) {
   if (!orderColumns.has('original_amount')) db.exec('ALTER TABLE orders ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
   const studentColumns = new Set(db.prepare('PRAGMA table_info(students)').all().map(column => column.name));
   if (!studentColumns.has('disabled')) db.exec("ALTER TABLE students ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0");
+  for (const column of ['device_id', 'device_seen_at', 'device_name']) {
+    if (!studentColumns.has(column)) db.exec(`ALTER TABLE students ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+  }
   const resourceColumns = new Set(db.prepare('PRAGMA table_info(resources)').all().map(column => column.name));
   if (!resourceColumns.has('published_at')) db.exec("ALTER TABLE resources ADD COLUMN published_at TEXT NOT NULL DEFAULT ''");
   if (!resourceColumns.has('media')) db.exec("ALTER TABLE resources ADD COLUMN media TEXT NOT NULL DEFAULT '{}'");

@@ -2,6 +2,20 @@ import {restoreCompletedSession} from './auth-persistence.js';
 import {connectionFailed} from './connection.js';
 
 const firebaseBase = 'https://www.gstatic.com/firebasejs/11.10.0/';
+const DEVICE_KEY = 'mission-selection-device-id';
+
+// A random id for this browser/app install; the server lets only one device at a time use an account.
+export function deviceId() {
+  let id = '';
+  try { id = localStorage.getItem(DEVICE_KEY) || ''; } catch { /* Storage unavailable; fall back to a per-load id. */ }
+  if (!/^[A-Za-z0-9-]{16,64}$/.test(id)) {
+    id = crypto.randomUUID();
+    try { localStorage.setItem(DEVICE_KEY, id); } catch { /* Keep the in-memory id. */ }
+  }
+  return id;
+}
+
+export const DEVICE_CONFLICT_EVENT = 'mission-selection:device-in-use';
 
 export async function api(path, {ctx, auth = false, method = 'GET', json, binary, image = false, blob = false, imageUpload} = {}) {
   const signal = ctx?.signal;
@@ -22,6 +36,7 @@ export async function api(path, {ctx, auth = false, method = 'GET', json, binary
       throw new Error('Could not verify your account. Please check your connection and try again.');
     }
     headers.set('Authorization', 'Bearer ' + token);
+    headers.set('X-Device-Id', deviceId());
     check();
   }
   if (json !== undefined) headers.set('Content-Type', 'application/json');
@@ -46,6 +61,7 @@ export async function api(path, {ctx, auth = false, method = 'GET', json, binary
       response.status >= 500 ? 'Something went wrong. Please try again later.' :
       typeof body?.error === 'string' && body.error ? body.error : 'Could not complete the request. Please try again.');
     if (typeof body?.code === 'string') error.code = body.code;
+    if (body?.code === 'device-in-use') window.dispatchEvent(new CustomEvent(DEVICE_CONFLICT_EVENT, {detail: error.message}));
     throw error;
   }
   if (image && !/^image\//i.test(response.headers.get('Content-Type') || '')) {
@@ -64,6 +80,19 @@ export async function api(path, {ctx, auth = false, method = 'GET', json, binary
   }
   check();
   return body;
+}
+
+// Frees this account for other devices. Best effort and silent: signing out must also work offline.
+export async function releaseDevice({user}) {
+  try {
+    const token = await user.getIdToken();
+    await fetch('/api/session/release', {
+      method: 'POST', cache: 'no-store', keepalive: true,
+      headers: {Authorization: `Bearer ${token}`, 'X-Device-Id': deviceId()},
+    });
+  } catch (error) {
+    console.warn('Could not release this device:', error.message);
+  }
 }
 
 export async function firebaseAuth() {

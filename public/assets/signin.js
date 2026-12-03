@@ -1,13 +1,15 @@
 import {bindForm, button, el, field, heading, iconAction, rule, say, status} from './ui.js?v=merge-resolved-v1';
 import {examPreferenceField} from './exam-preferences.js';
-import {hasPhoneSignIn, resetPasswordForPhoneUser, verifyPasswordForPhoneUser} from './password-verification.js';
+import {hasCompletedSignIn, resetPasswordForPhoneUser} from './password-verification.js';
 import {beginTemporaryPhoneSession, persistCompletedPhoneSession} from './auth-persistence.js';
 import {requireLoginConnection} from './connection.js';
-import {api} from './services.js';
+import {api, releaseDevice} from './services.js';
 
 const usernameEmail = username => `${username.toLowerCase()}@accounts.mission-selection.invalid`;
+const LAST_USERNAME_KEY = 'mission-selection-last-username';
+const USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/;
 
-function authError(error) {
+export function authError(error) {
   const messages = {
     'auth/invalid-phone-number': 'Enter a valid phone number including the country code.',
     'auth/invalid-verification-code': 'That code is incorrect. Check your SMS and try again.',
@@ -40,9 +42,9 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
       ...heading('Start Your Mission.'),
       el('p', {class: 'lead'}, 'Sign in securely to access purchased missions, practice tests, protected books, and course discussions.'),
       el('div', {class: 'auth-benefits'},
-        el('span', {}, '✓ Secure mobile OTP'),
+        el('span', {}, '✓ Mobile OTP only for your first sign-in'),
         el('span', {}, '✓ Purchases stay with your number'),
-        el('span', {}, '✓ Continue on any supported phone'))),
+        el('span', {}, '✓ One device signed in at a time'))),
     el('div', {class: 'auth-card'}, el('div', {class: 'auth-card-title'},
       el('img', {class: 'auth-icon', src: '/assets/logo.png?v=logo-20261120', alt: '', width: '80', height: '80'}),
       el('div', {}, el('h2', {}, 'Welcome Back'), el('p', {class: 'muted'}, 'Sign in or create your student account.'))),
@@ -64,7 +66,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     } else say(feedback, 'Preparing phone sign-in…');
     return;
   }
-  const {sdk, auth, passwordAuth} = firebase;
+  const {sdk, auth} = firebase;
   const phone = el('input', {type: 'tel', autocomplete: 'tel-national', inputmode: 'numeric', required: '',
     maxlength: '11', placeholder: '98765 43210'});
   rule(phone, value => /^[6-9]\d{9}$/.test(value.replace(/\D/g, '')) ? '' :
@@ -87,15 +89,21 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
   };
   ctx.signal.addEventListener('abort', clearVerifier, {once: true});
 
-  function showPhone(focus = false, message = '') {
+  function showPhone(focus = false, message = '', mode = 'signup') {
     const feedback = status();
     const submit = button('Send OTP', null, 'submit');
     const phoneControl = el('div', {class: 'phone-control'},
       el('span', {class: 'country-prefix', 'aria-hidden': 'true'}, '+91'), phone);
-    const form = el('form', {}, field('Exams you are preparing for', exams.node,
-      'Select one or multiple exams. You can change these later from Profile.'),
+    const reset = mode === 'reset';
+    const back = button('Back to Sign In', 'secondary');
+    back.addEventListener('click', () => { clearVerifier(); showPasswordLogin(true); });
+    const form = el('form', {},
+      reset ? el('p', {class: 'muted'}, 'Verify your mobile number with an OTP to set a new password.') :
+        el('p', {class: 'muted'}, 'New to Mission Selection? Verify your mobile number once with an OTP and create your username and password.'),
+      reset ? null : field('Exams you are preparing for', exams.node,
+        'Select one or multiple exams. You can change these later from Profile.'),
       field('Mobile Number', phoneControl),
-      captcha, submit, feedback);
+      captcha, el('div', {class: 'actions'}, submit, auth.dummy ? null : back), feedback);
     if (auth.dummy) form.prepend(el('p', {class: 'dummy-login-note'},
       'Local dummy sign-in: enter any mobile number and use OTP 123456. Use 99999 99999 to sign in as admin.'));
     section.replaceChildren(form);
@@ -103,7 +111,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     if (focus) phone.focus();
     bindForm(form, submit, feedback, async () => {
       await requireLoginConnection();
-      if (!exams.value().length) throw new Error('Choose at least one exam to continue.');
+      if (!reset && !exams.value().length) throw new Error('Choose at least one exam to continue.');
       const localNumber = phone.value.replace(/\D/g, '');
       if (!/^[6-9]\d{9}$/.test(localNumber)) throw new Error('Enter a 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
       const number = `+91${localNumber}`;
@@ -112,7 +120,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
         const confirmation = await sdk.signInWithPhoneNumber(auth, number, verifier);
         if (ctx.current()) {
           clearVerifier();
-          showCode(number, confirmation);
+          showCode(number, confirmation, mode);
         }
       } catch (error) {
         clearVerifier();
@@ -121,7 +129,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     }, '');
   }
 
-  function showCode(number, confirmation) {
+  function showCode(number, confirmation, mode = 'signup') {
     const code = el('input', {type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', required: '',
       pattern: '[0-9]{6}', maxlength: '6', 'data-pattern-message': 'Enter the 6-digit code sent to your mobile.'});
     code.addEventListener('input', () => { code.value = code.value.replace(/\D/g, '').slice(0, 6); });
@@ -137,7 +145,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     code.focus();
     changeNumber.addEventListener('click', () => {
       clearVerifier();
-      showPhone(true);
+      showPhone(true, '', mode);
     });
     resendCode.addEventListener('click', async () => {
       changeNumber.disabled = true;
@@ -197,7 +205,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
           } else {
             await sdk.signOut(auth);
             authFlow.cancel?.();
-            showPhone(true, error.message);
+            showPhone(true, error.message, mode);
           }
           return;
         }
@@ -205,8 +213,10 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
           authFlow.complete?.(user);
           return;
         }
+        // Accounts that already have a password only get here to reset it, so OTP never replaces the password.
         if (user.providerData.some(provider => provider.providerId === 'password')) {
-          showPasswordCheck(user);
+          showPasswordReset(user, mode === 'signup' ?
+            'This mobile number already has an account. Set a new password to continue, or go back and sign in with your username and password.' : '');
         } else {
           showAccountSetup(user);
         }
@@ -230,7 +240,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     const feedback = status();
     const submit = button('Create Account', null, 'submit');
     const form = el('form', {},
-      el('p', {class: 'muted'}, 'Phone verified. Set your username and password to finish creating your account. You will need both your phone OTP and password each time you sign in.'),
+      el('p', {class: 'muted'}, 'Phone verified. Set your username and password to finish creating your account. From now on you only need your username and password to sign in; the OTP is used again only to reset your password.'),
       field('Username', username), field('Set Password', password, 'Use at least 8 characters.'),
       field('Confirm Password', confirmPassword), submit, feedback);
     section.replaceChildren(form);
@@ -250,45 +260,88 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     }, 'Creating your account…');
   }
 
-  function showPasswordCheck(user) {
-    const username = el('input', {type: 'text', autocomplete: 'username', required: '', minlength: '3', maxlength: '30',
-      pattern: '[A-Za-z0-9][A-Za-z0-9._-]{2,29}', value: user.displayName || ''});
-    const password = el('input', {type: 'password', autocomplete: 'current-password', required: '', minlength: '8', maxlength: '128'});
-    const feedback = status();
-    const submit = button('Continue to Mission Selection', null, 'submit');
-    const reset = button('Reset Password', 'secondary');
-    const form = el('form', {},
-      el('p', {class: 'muted'}, `Phone verified${user.displayName ? ` for ${user.displayName}` : ''}. Enter your account username and password to continue.`),
-      field('Username', username), field('Password', password), el('div', {class: 'actions'}, submit, reset), feedback);
-    section.replaceChildren(form);
-    password.focus();
-    bindForm(form, submit, feedback, async () => {
-      await requireLoginConnection();
-      const selectedUsername = username.value.trim().toLowerCase();
-      if (user.email !== usernameEmail(selectedUsername)) throw new Error('That username does not match this verified mobile account.');
-      try {
-        await verifyPasswordForPhoneUser(sdk, passwordAuth, user, user.email, password.value);
-        await completeVerifiedLogin(user);
-      } catch (error) {
-        throw accountError(error);
-      }
-    }, 'Checking your account…');
-    reset.addEventListener('click', () => showPasswordReset(user));
+  // Frees the device claimed during verification, then drops the temporary session.
+  async function abandon(user) {
+    try {
+      if (user) await releaseDevice({...ctx, user});
+    } finally {
+      try { await sdk.signOut(auth); } catch { /* Already signed out. */ }
+      authFlow.cancel?.();
+    }
   }
 
-  function showPasswordReset(user) {
+  // Returning users: username and password only. The mobile OTP is for sign-up and password resets.
+  function showPasswordLogin(focus = false, message = '') {
+    let remembered = '';
+    try { remembered = localStorage.getItem(LAST_USERNAME_KEY) || ''; } catch { /* Storage unavailable. */ }
+    const username = el('input', {type: 'text', autocomplete: 'username', required: '', minlength: '3', maxlength: '30',
+      pattern: '[A-Za-z0-9][A-Za-z0-9._-]{2,29}', value: remembered});
+    rule(username, value => USERNAME_PATTERN.test(value.trim()) ? '' :
+      'Enter the username you created (3–30 letters, numbers, dots, underscores, or hyphens).');
+    const password = el('input', {type: 'password', autocomplete: 'current-password', required: '', minlength: '8', maxlength: '128'});
+    const feedback = status();
+    const submit = button('Sign In', null, 'submit');
+    const forgot = button('Forgot Password?', 'secondary');
+    const signUp = button('New Here? Sign Up with OTP', 'secondary');
+    const form = el('form', {},
+      el('p', {class: 'muted'}, 'Sign in with your username and password. A mobile OTP is only needed to sign up or reset your password.'),
+      field('Username', username), field('Password', password),
+      el('div', {class: 'actions'}, submit), feedback,
+      el('div', {class: 'actions auth-alternatives'}, forgot, signUp));
+    section.replaceChildren(form);
+    if (message) say(feedback, message, true);
+    if (focus) (remembered ? password : username).focus();
+    forgot.addEventListener('click', () => showPhone(true, '', 'reset'));
+    signUp.addEventListener('click', () => showPhone(true, '', 'signup'));
+    bindForm(form, submit, feedback, async () => {
+      await requireLoginConnection();
+      const selected = username.value.trim().toLowerCase();
+      authFlow.begin?.();
+      let user = null;
+      try {
+        await beginTemporaryPhoneSession(sdk, auth);
+        user = (await sdk.signInWithEmailAndPassword(auth, usernameEmail(selected), password.value)).user;
+        if (!user.phoneNumber) throw Object.assign(new Error('No verified mobile number'), {code: 'auth/no-verified-phone'});
+        await requireLoginConnection();
+        if (!ctx.current()) {
+          await abandon(user);
+          return;
+        }
+        await api('/me', {ctx: {...ctx, user}, auth: true});
+      } catch (error) {
+        if (error.code === 'account-disabled') {
+          await authFlow.disabled();
+          return;
+        }
+        await abandon(user);
+        throw passwordLoginError(error);
+      }
+      try { localStorage.setItem(LAST_USERNAME_KEY, selected); } catch { /* Not essential. */ }
+      try {
+        await completeVerifiedLogin(user);
+      } catch (error) {
+        await abandon(user);
+        throw accountError(error);
+      }
+    }, 'Signing in…');
+  }
+
+  function showPasswordReset(user, intro = '') {
     const password = el('input', {type: 'password', autocomplete: 'new-password', required: '', minlength: '8', maxlength: '128'});
     const confirmPassword = el('input', {type: 'password', autocomplete: 'new-password', required: '', minlength: '8', maxlength: '128'});
     const feedback = status();
     const submit = button('Set New Password', null, 'submit');
     const back = iconAction(button('', 'secondary'), 'back', 'Back to Sign In');
     const form = el('form', {},
-      el('p', {class: 'muted'}, 'Your phone has been verified for this sign-in. Set a new password to continue.'),
+      el('p', {class: 'muted'}, intro || 'Your phone has been verified for this sign-in. Set a new password to continue.'),
       field('New Password', password), field('Confirm New Password', confirmPassword),
       el('div', {class: 'actions'}, submit, back), feedback);
     section.replaceChildren(form);
     password.focus();
-    back.addEventListener('click', () => showPasswordCheck(user));
+    back.addEventListener('click', async () => {
+      await abandon(user);
+      showPasswordLogin(true);
+    });
     bindForm(form, submit, feedback, async () => {
       await requireLoginConnection();
       if (password.value !== confirmPassword.value) throw new Error('The passwords do not match.');
@@ -303,7 +356,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
 
   async function completeVerifiedLogin(user) {
     await requireLoginConnection();
-    if (await hasPhoneSignIn(user)) {
+    if (await hasCompletedSignIn(user)) {
       try {
         await persistCompletedPhoneSession(sdk, auth, user);
       } catch (error) {
@@ -337,7 +390,23 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     section.replaceChildren(el('p', {class: 'muted'},
       'Your account changes were saved. Verify your phone again to finish signing in.'), retry, feedback);
   }
-  showPhone();
+  if (auth.dummy) showPhone();
+  else showPasswordLogin();
+}
+
+function passwordLoginError(error) {
+  const incorrect = 'The username or password is incorrect. Use “Forgot Password?” if you cannot remember it.';
+  const messages = {
+    'auth/invalid-credential': incorrect, 'auth/wrong-password': incorrect, 'auth/user-not-found': incorrect,
+    'auth/invalid-email': incorrect,
+    'auth/user-disabled': 'This account is disabled. Contact support to request reactivation.',
+    'auth/too-many-requests': 'Too many attempts. Wait a while, or use “Forgot Password?”.',
+    'auth/network-request-failed': 'Check your connection and try again.',
+    'auth/no-verified-phone': 'This account is not linked to a verified mobile number. Sign up with a mobile OTP instead.',
+  };
+  if (messages[error.code]) return new Error(messages[error.code]);
+  // Server and connection errors (for example "already logged in on another device") already read well.
+  return String(error.code || '').startsWith('auth/') ? new Error('Could not sign in. Please try again.') : error;
 }
 
 function accountError(error) {

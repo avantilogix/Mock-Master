@@ -56,6 +56,9 @@ export function showReferrals(main, ctx, action) {
     }, 'Linking referral…');
     content.replaceChildren(...[el('section', {class: 'referral-hero'},
       el('span', {class: 'referral-icon', 'aria-hidden': 'true'}, '↗'), el('h2', {}, 'Your Personal Code'), code,
+      el('p', {}, referral.rewardAmount > 0 ?
+        `Earn ₹${referral.rewardAmount} in credits every time a friend uses your code.` :
+        'Referral rewards are paused right now.'),
       el('p', {class: 'muted'}, `Credits available: ₹${referral.credits || 0}`), copy),
       referral.referred_by || referral.referredBy ? null : panel('Use a Friend’s Code', applyForm)].filter(Boolean));
   });

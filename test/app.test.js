@@ -307,8 +307,7 @@ test('admin approval grants only the confirmed student access to their course, t
     ['other', { uid: 'other', phone: '+919000000002' }],
     ['admin', { uid: 'admin', phone: '+919000000003' }],
   ]);
-  const server = createApp({ db, verifyToken: async token => users.get(token), adminUids: ['admin'],
-    manualPayment: { upiId: 'mock@upi', payeeName: 'Mock Master' } })
+  const server = createApp({ db, verifyToken: async token => users.get(token), adminUids: ['admin'] })
     .listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(() => { db.close(); resolve(); })));
@@ -382,13 +381,16 @@ test('admin approval grants only the confirmed student access to their course, t
 
   db.prepare(`INSERT INTO referrals (uid, code, credits) VALUES (?, ?, ?)
     ON CONFLICT (uid) DO UPDATE SET credits=excluded.credits`).run('buyer', 'MSBUYER1', 100);
-  const submitted = await request(`${path}/payment`, 'buyer', 'POST', {
-    reference: 'UPI123456789', note: 'Paid in app', useCredits: true,
-  });
-  assert.equal(submitted.status, 201);
-  const submittedOrder = await submitted.json();
-  assert.equal(submittedOrder.amount, 4900);
-  const requestId = submittedOrder.id;
+  // Manual UPI proof is gone: new purchases are paid through Razorpay, so this lifecycle starts from a legacy request.
+  const manual = await request(`${path}/payment`, 'buyer', 'POST', { reference: 'UPI123456789' });
+  assert.equal(manual.status, 409);
+  assert.match((await manual.json()).error, /Razorpay/);
+  const requestId = 'legacy-manual-order';
+  const legacyRequest = reference => db.prepare(`INSERT INTO orders (id, uid, course, amount, original_amount, credits_used,
+    payment_status, transaction_ref, payment_note, submitted_at) VALUES (?, 'buyer', ?, 4900, 14900, 100, 'pending', ?, 'Paid in app', ?)
+    ON CONFLICT (uid, course) DO UPDATE SET payment_status='pending', transaction_ref=excluded.transaction_ref,
+      review_note='', reviewed_at='', reviewed_by=''`).run(requestId, id, reference, new Date().toISOString());
+  legacyRequest('UPI123456789');
   assert.equal((await request(`${path}/payment`, 'buyer', 'POST', { reference: 'UPI123456789' })).status, 409);
   assert.equal((await request(path, 'buyer')).status, 403);
   const pending = await (await request('/admin/payments', 'admin')).json();
@@ -399,7 +401,7 @@ test('admin approval grants only the confirmed student access to their course, t
   const rejected = await (await request(`${path}/payment`, 'buyer')).json();
   assert.equal(rejected.order.status, 'rejected');
   assert.equal(rejected.order.reviewNote, 'Reference not visible in account');
-  assert.equal((await request(`${path}/payment`, 'buyer', 'POST', { reference: 'UPI987654321' })).status, 201);
+  legacyRequest('UPI987654321');
   assert.equal((await request(`/admin/payments/${requestId}/approve`, 'other', 'POST')).status, 403);
   assert.equal((await request(`/admin/payments/${requestId}/approve`, 'admin', 'POST')).status, 204);
   assert.equal((await request(`/admin/payments/${requestId}/approve`, 'admin', 'POST')).status, 204);
@@ -480,13 +482,17 @@ test('admin approval grants only the confirmed student access to their course, t
   });
   assert.equal(physicalBook.status, 201);
   const physicalBookId = (await physicalBook.json()).id;
-  const physicalOrder = await request('/physical-orders', 'buyer', 'POST', {
-    bookId: physicalBookId, quantity: 1, reference: 'UPI123BOOK',
-    address: { fullName: 'A Student', phone: '9000000001', line1: '1 Main Road', city: 'Mumbai', state: 'Maharashtra', pin: '400001' },
-  });
-  assert.equal(physicalOrder.status, 201);
+  const address = { fullName: 'A Student', phone: '9000000001', line1: '1 Main Road', city: 'Mumbai', state: 'Maharashtra', pin: '400001' };
+  assert.equal((await request('/physical-orders', 'buyer', 'POST',
+    { bookId: physicalBookId, quantity: 1, reference: 'UPI123BOOK', address })).status, 410);
+  assert.equal((await request('/physical-orders/razorpay-order', 'buyer', 'POST',
+    { bookId: physicalBookId, quantity: 1, address })).status, 503);
+  // Paid orders are created by the Razorpay verification; fulfilment is then managed by the admin.
+  const physicalOrderId = 'physical-order-1';
+  db.prepare(`INSERT INTO physical_orders VALUES (?, 'buyer', ?, 1, 9900, 'pay_test', 'A Student', 'pending', '', '', ?, ?)`)
+    .run(physicalOrderId, physicalBookId, new Date().toISOString(), new Date().toISOString());
   assert.equal((await (await request('/physical-orders', 'buyer')).json()).length, 1);
-  assert.equal((await request(`/admin/physical-orders/${(await physicalOrder.json()).id}/status`, 'admin', 'POST', {
+  assert.equal((await request(`/admin/physical-orders/${physicalOrderId}/status`, 'admin', 'POST', {
     status: 'approved', note: 'Payment confirmed',
   })).status, 204);
   assert.equal((await request(`${path}/messages`, 'buyer', 'POST', { text: 'Hello' })).status, 204);
@@ -527,7 +533,7 @@ test('admin approval grants only the confirmed student access to their course, t
   assert.ok(!(await (await request('/me', 'buyer')).json()).purchases.includes(id));
 });
 
-test('credit-covered course requests remain locked until admin approval', async t => {
+test('credit-covered course purchases unlock immediately and admin rejection restores the credits', async t => {
   const db = openDatabase(':memory:');
   const users = {
     admin: {uid: 'admin', phone: '+919000000001'},
@@ -549,34 +555,34 @@ test('credit-covered course requests remain locked until admin approval', async 
     {title: 'Test', questions})).json();
   await request('/me', 'buyer');
   db.prepare('INSERT INTO referrals (uid,code,credits) VALUES (?,?,?)').run('buyer', 'CODE', 100);
+  assert.deepEqual((await (await request('/me', 'buyer')).json()).purchases, []);
+  assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 403);
+
+  // Without credits the purchase needs money, which only Razorpay can take.
+  const unpaid = await request(`/courses/${course.id}/payment`, 'other', 'POST', {});
+  assert.equal(unpaid.status, 409);
+  assert.match((await unpaid.json()).error, /Razorpay/);
+  assert.equal((await request(`/courses/${course.id}/payment`, 'buyer', 'POST', {})).status, 409);
+
   const submitted = await request(`/courses/${course.id}/payment`, 'buyer', 'POST', {useCredits: true});
   assert.equal(submitted.status, 201);
   const order = await submitted.json();
   assert.equal(order.amount, 0);
-  assert.equal(order.status, 'pending');
-  assert.deepEqual((await (await request('/me', 'buyer')).json()).purchases, []);
-  assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 403);
-  assert.equal((await request(`/tests/${test.id}`, 'buyer')).status, 403);
-  assert.equal((await request(`/admin/payments/${order.id}/approve`, 'buyer', 'POST')).status, 403);
-  db.prepare("UPDATE orders SET payment='unexpected' WHERE id=?").run(order.id);
-  assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 403);
-  assert.deepEqual(await (await request('/receipts', 'buyer')).json(), []);
-  db.prepare("UPDATE orders SET payment='   ', payment_status='approved' WHERE id=?").run(order.id);
-  assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 403);
-  assert.deepEqual((await (await request('/me', 'buyer')).json()).purchases, []);
-  db.prepare("UPDATE orders SET payment=NULL, payment_status='pending' WHERE id=?").run(order.id);
-  assert.equal((await request(`/admin/payments/${order.id}/approve`, 'admin', 'POST')).status, 204);
+  assert.equal(order.status, 'approved');
+  assert.deepEqual((await (await request('/me', 'buyer')).json()).purchases, [course.id]);
   assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 200);
   assert.equal((await request(`/tests/${test.id}`, 'buyer')).status, 200);
-  assert.deepEqual((await (await request('/me', 'buyer')).json()).purchases, [course.id]);
+  assert.equal(db.prepare('SELECT credits FROM referrals WHERE uid=?').get('buyer').credits, 0);
+  assert.equal((await request(`/courses/${course.id}/payment`, 'buyer', 'POST', {useCredits: true})).status, 409);
+
+  // A blank payment marker never counts as an entitlement.
+  db.prepare("UPDATE orders SET payment='   ' WHERE id=?").run(order.id);
+  assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 403);
+  db.prepare("UPDATE orders SET payment=? WHERE id=?").run(`free:${order.id}`, order.id);
+  assert.equal((await request(`/admin/payments/${order.id}/reject`, 'buyer', 'POST', {note: 'Nope'})).status, 403);
   assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Revoked'})).status, 204);
   assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 403);
   assert.equal(db.prepare('SELECT credits FROM referrals WHERE uid=?').get('buyer').credits, 100);
-  await request('/me', 'other');
-  db.prepare('INSERT INTO referrals (uid,code,credits) VALUES (?,?,?)').run('other', 'OTHER', 100);
-  const second = await (await request(`/courses/${course.id}/payment`, 'other', 'POST', {useCredits: true})).json();
-  assert.equal((await request(`/admin/payments/${second.id}/reject`, 'admin', 'POST', {note: 'Rejected'})).status, 204);
-  assert.equal(db.prepare('SELECT credits FROM referrals WHERE uid=?').get('other').credits, 100);
 });
 
 test('chapter videos upload for admins and stream only through signed links for buyers', async t => {
@@ -897,14 +903,13 @@ test('admins list published content with dates, edit it, and delete it safely', 
   assert.ok(!(await request('/courses', 'student')).body.some(item => item.id === id));
 });
 
-test('standalone e-books unlock after admin payment approval and cannot be exported', async t => {
+test('standalone e-books are paid online only, legacy manual orders can still be reviewed, and pages cannot be exported', async t => {
   const db = openDatabase(':memory:');
   const users = new Map([
     ['buyer', { uid: 'buyer', phone: '+919000000031' }],
     ['admin', { uid: 'admin', phone: '+919000000032' }],
   ]);
-  const server = createApp({ db, verifyToken: async token => users.get(token), adminUids: ['admin'],
-    manualPayment: { upiId: 'mock@upi', payeeName: 'Mission Selection' } }).listen(0, '127.0.0.1');
+  const server = createApp({ db, verifyToken: async token => users.get(token), adminUids: ['admin'] }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(() => { db.close(); resolve(); })));
   const base = `http://127.0.0.1:${server.address().port}/api`;
@@ -924,9 +929,12 @@ test('standalone e-books unlock after admin payment approval and cannot be expor
   const { id } = await upload.json();
   assert.equal((await (await request('/ebooks')).json())[0].id, id);
   assert.equal((await request(`/ebooks/${id}/pages/1`, 'buyer')).status, 403);
-  const payment = await request(`/ebooks/${id}/payment`, 'buyer', 'POST', { reference: 'UPI123456789' });
-  assert.equal(payment.status, 201);
-  const { id: orderId } = await payment.json();
+  assert.equal((await request(`/ebooks/${id}/payment`, 'buyer', 'POST', { reference: 'UPI123456789' })).status, 410);
+  assert.equal((await (await request(`/ebooks/${id}/payment`, 'buyer')).json()).onlinePayment, false);
+  // Orders submitted before e-books became Razorpay-only can still be reviewed by an admin.
+  const orderId = 'legacy-manual-order';
+  db.prepare(`INSERT INTO ebook_orders (id, uid, ebook, amount, transaction_ref, submitted_at)
+    VALUES (?, 'buyer', ?, 9900, 'UPI123456789', ?)`).run(orderId, id, new Date().toISOString());
   const payments = await (await request('/admin/payments', 'admin')).json();
   assert.equal(payments.find(item => item.id === orderId).type, 'ebook');
   assert.equal((await request(`/admin/payments/${orderId}/approve`, 'admin', 'POST', {})).status, 204);

@@ -1,9 +1,10 @@
 import {showCatalog, showContentLibrary, showCourse, showCourseDiscussion, showDashboard, showMyCourses} from './course.js?v=fast-home-v1';
-import {api, firebaseAuth} from './services.js';
+import {api, DEVICE_CONFLICT_EVENT, firebaseAuth, releaseDevice} from './services.js';
 import {showSignIn} from './signin.js?v=otp-resend-v1';
 import {examPreferenceField, normalizeExamPreferences} from './exam-preferences.js';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {changePasswordForPhoneUser} from './password-verification.js';
+import {deleteAccountSection, showDeleteAccountPage} from './delete-account.js';
 import {checkConnection, isConnected} from './connection.js';
 import {backLink, bindForm, button, el, field, heading, icon, iconAction, idPart, link, loadInto, panel, run, say, setBackHandler, status, textValue} from './ui.js?v=merge-resolved-v1';
 
@@ -72,7 +73,7 @@ const routes = new Map([
   ['timetable', 0], ['referrals', 0], ['downloads', 0],
   ['videos', 0], ['groups', 0], ['share-app', 0], ['about', 0], ['privacy', 0], ['terms', 0], ['copyright', 0], ['saved', 2],
   ['course', 1], ['course-group', 1], ['test', 2], ['book', 2], ['ebook', 1], ['ebook-demo', 1], ['resource', 1], ['video', 2], ['leaderboard', 2], ['signin', 0],
-  ['profile', 0], ['orders', 0], ['support', 0], ['admin', 0], ['admin-course', 1], ['admin-publish-test', 2]
+  ['profile', 0], ['orders', 0], ['support', 0], ['delete-account', 0], ['admin', 0], ['admin-course', 1], ['admin-publish-test', 2]
 ]);
 let firebase;
 let session;
@@ -270,8 +271,10 @@ function showProfile(ctx, socialFooter) {
   signOut.addEventListener('click', async () => {
     if (signingOut) return;
     signingOut = true;
+    const leaving = session;
     setSession(null);
     try {
+      if (leaving) await releaseDevice(leaving);
       await firebase.sdk.signOut(firebase.auth);
       notice.textContent = 'Signed out.';
     } catch {
@@ -437,6 +440,12 @@ function showProfile(ctx, socialFooter) {
       throw error;
     }
   }, 'Updating password…');
+  const deletion = deleteAccountSection({ctx, firebase, onDeleted: () => {
+    history.replaceState(null, '', '#signin');
+    if (session) setSession(null);
+    else render(true);
+    notice.textContent = 'Your account has been deleted.';
+  }});
   main.append(
     panel('My Learning', el('div', {class: 'profile-menu'},
       profileAction('progress', 'Progress Reports', 'Review scores, accuracy, and test attempts', '#progress'),
@@ -448,13 +457,13 @@ function showProfile(ctx, socialFooter) {
         socialFooter(ctx))),
     panel('Account & Security', el('div', {class: 'account-actions'}, changePassword, signOut),
       el('div', {class: 'danger-zone'}, el('div', {}, el('strong', {}, 'Disable Account'),
-        el('p', {class: 'muted'}, 'You can contact support later to request reactivation.')), disable), accountFeedback),
+        el('p', {class: 'muted'}, 'You can contact support later to request reactivation.')), disable), deletion.node, accountFeedback),
     panel('About & Legal', el('div', {class: 'profile-menu'},
       profileAction('info', 'About Us', 'Learn about Mission Selection', '#about'),
       profileAction('admin', 'Privacy Policy', 'How your account and learning data are used', '#privacy'),
       profileAction('files', 'Terms & Conditions', 'Purchase, content, community, and account rules', '#terms'),
       profileAction('files', 'Copyright Policy', 'Rights and permitted use of learning content', '#copyright'))));
-  main.append(passwordDialog, disableDialog);
+  main.append(passwordDialog, disableDialog, deletion.dialog);
   accountEditor.replaceChildren(form);
   showSavedName();
   accountEditor.hidden = true;
@@ -495,15 +504,15 @@ function showLegalPage(type) {
   }
   if (type === 'privacy') {
     main.append(
-      ...heading('Privacy policy', 'Last updated: 25 November 2026'),
+      ...heading('Privacy policy', 'Last updated: 3 December 2026'),
       panel('Our Commitment', el('p', {}, 'Mission Selection respects your privacy and uses personal information only to operate, secure, and improve the learning service. This policy explains what we collect, why we collect it, and the choices available to you.')),
       panel('Information We Collect', el('ul', {class: 'legal-list'},
         el('li', {}, el('strong', {}, 'Account information: '), 'verified mobile number, username, Firebase account identifier, display name, and target exam. Password credentials are managed by Firebase Authentication; Mission Selection does not collect an email address or receive or store your plaintext password.'),
         el('li', {}, el('strong', {}, 'Learning information: '), 'course purchases, test attempts, scores, saved progress, timetable entries, and support requests.'),
-        el('li', {}, el('strong', {}, 'Payment information: '), 'UPI transaction reference, amount, payment note, and approval status. Mission Selection does not collect your UPI PIN, bank password, or complete bank-account credentials.'),
-        el('li', {}, el('strong', {}, 'Technical information: '), 'basic device, security, error, and service-log information required to keep the application reliable.'))),
+        el('li', {}, el('strong', {}, 'Payment information: '), 'order amount, date, status and the Razorpay order and payment identifiers (or a UPI transaction reference for older manual orders). Card, UPI PIN and bank credentials are handled by Razorpay and are never received or stored by Mission Selection.'),
+        el('li', {}, el('strong', {}, 'Technical information: '), 'basic device, security, error, and service-log information required to keep the application reliable, including a random device identifier used to allow one signed-in device per account.'))),
       panel('How Information Is Used', el('ul', {class: 'legal-list'},
-        el('li', {}, 'Verify your identity with phone OTP and your account password, and restore purchases on the same mobile number.'),
+        el('li', {}, 'Verify your mobile number with an OTP when you sign up or reset your password, then sign you in with your username and password.'),
         el('li', {}, 'Provide courses, mock tests, protected books, videos, groups, downloads, notifications, and progress reports.'),
         el('li', {}, 'Review payment proof, approve access, prevent misuse, and support refunds or disputes where applicable.'),
         el('li', {}, 'Detect fraud, protect paid content, respond to support requests, and meet legal or security obligations.'))),
@@ -513,22 +522,24 @@ function showLegalPage(type) {
       panel('Your Choices', el('ul', {class: 'legal-list'},
         el('li', {}, 'Update your display name and target exam from Profile.'),
         el('li', {}, 'Request account deactivation from Profile or contact support.'),
-        el('li', {}, 'Request access, correction, or deletion of eligible personal information through Support. Some transaction and entitlement records may need to be retained.'),
-        el('li', {}, 'You may sign out or stop using the application, but previously approved purchases and legal records may remain subject to retention requirements.'))),
+        el('li', {}, 'Delete your account and personal data at any time from Profile → Delete My Account, online at ', link('the account deletion page', '/delete-account.html'), ', or by sending a deletion request. Payment and order records are kept without your identity for accounting and refund purposes.'),
+        el('li', {}, 'Request access or correction of your personal information through Support.'),
+        el('li', {}, 'You may sign out or stop using the application at any time.'))),
       panel('Children and Policy Changes', el('p', {}, 'Mission Selection is not intended for children below the age that requires parent or guardian consent. Parents or guardians should supervise use. This policy may be updated when features or legal requirements change; the latest version and date will be shown here.')),
       panel('Contact', el('p', {}, 'For privacy questions or requests, open the Support section and send a message from your signed-in account.'), link('Contact Support', '#support', 'button')));
   } else {
     main.append(
-      ...heading('Terms & conditions', 'Last updated: 25 November 2026'),
+      ...heading('Terms & conditions', 'Last updated: 3 December 2026'),
       panel('Acceptance and Eligibility', el('p', {}, 'By creating an account or using Mission Selection, you agree to these terms. You must provide a genuine, verified Indian mobile number and use the application lawfully. If you are a minor or require guardian consent, use the service under appropriate supervision.')),
       panel('Account Responsibilities', el('ul', {class: 'legal-list'},
-        el('li', {}, 'Keep control of your verified mobile number, one-time passwords, username, and password. Sign-in requires a phone OTP and your account password.'),
+        el('li', {}, 'Keep control of your verified mobile number, one-time passwords, username, and password. Your first sign-in is verified with a phone OTP; later sign-ins use your username and password.'),
+        el('li', {}, 'An account can be signed in on one device at a time. Sign out on the other device before signing in on a new one.'),
         el('li', {}, 'Do not share, sell, rent, transfer, or provide access to another person’s paid account.'),
         el('li', {}, 'Provide accurate profile, payment, and support information.'),
         el('li', {}, 'Mission Selection may restrict or disable accounts involved in abuse, fraud, security risks, or repeated violations.'))),
       panel('Courses, E-Books, and Payments', el('ul', {class: 'legal-list'},
         el('li', {}, 'Prices, content, availability, expiry dates, and access limits are shown in the application and may change before a new purchase.'),
-        el('li', {}, 'Access is granted only after the submitted payment proof is verified and approved by an administrator.'),
+        el('li', {}, 'Online payments through Razorpay unlock access as soon as the payment is confirmed. E-books are purchased only online; older manual payment requests are approved by an administrator after verification.'),
         el('li', {}, 'A payment that is pending, rejected, reversed, disputed, or found to be inaccurate does not create an entitlement.'),
         el('li', {}, 'Refund, cancellation, or correction requests must be sent through Support with the relevant transaction details. Eligibility depends on the purchase, access already provided, and applicable law.'))),
       panel('Mock Tests and Results', el('p', {}, 'Tests may have start times, expiry dates, duration limits, attempt limits, marking schemes, negative marks, and sections. The server’s authoritative time and submission record determine access and results. Practice content is for preparation and does not guarantee exam results, selection, ranking, or outcomes.')),
@@ -552,7 +563,7 @@ function showSupport(ctx) {
     el('section', {class: 'support-faq section'},
       el('details', {}, el('summary', {}, 'When will my course unlock?'), el('p', {}, 'After the admin matches your UPI transaction and approves the request. Return to the course and check approval status.')),
       el('details', {}, el('summary', {}, 'Why is my mobile number on some book pages?'), el('p', {}, 'It identifies the licensed reader and helps protect paid content. Course pages do not display this mark when downloads are enabled.')),
-      el('details', {}, el('summary', {}, 'Can I use the same course on another phone?'), el('p', {}, 'Yes. Sign in with the same verified mobile number to restore the purchases linked to your account.'))));
+      el('details', {}, el('summary', {}, 'Can I use the same course on another phone?'), el('p', {}, 'Yes, with the same account: sign in with your username and password. Only one device can be signed in at a time, so sign out on the old phone first. If you cannot reach the old phone, contact support and we will sign it out for you.'))));
   if (!ctx.user) {
     main.append(panel('Contact Support', el('p', {}, 'Sign in so the support team can identify your account.'), signInLink()));
     return;
@@ -593,7 +604,7 @@ function render(focus = false) {
     history.replaceState(null, '', parsed.page === 'signin' ? nextAfterSignIn(parsed) : '#home');
     parsed = route();
   }
-  if (!session && parsed.page !== 'signin') {
+  if (!session && !['signin', 'delete-account'].includes(parsed.page)) {
     const next = location.hash || '#home';
     history.replaceState(null, '', `#signin?${new URLSearchParams({next})}`);
     parsed = route();
@@ -742,6 +753,12 @@ function render(focus = false) {
       });
       break;
     case 'support': showSupport(ctx); break;
+    case 'delete-account':
+      showDeleteAccountPage(main, ctx, {
+        firebase, authState, signInLink,
+        flow: {begin: () => { phoneLoginPending = true; }, cancel: () => { phoneLoginPending = false; }},
+      });
+      break;
     case 'orders':
       main.append(...heading('Your Orders', 'View your approved course orders and download receipts.'),
         panel('Approved Course Orders', receiptList(ctx)));
@@ -755,7 +772,7 @@ function render(focus = false) {
         if (parsed.page === 'test') module.showTest(main, ctx, courseId, itemId, current.user.phoneNumber, parsed.query);
         else if (parsed.page === 'leaderboard') module.showLeaderboard(main, ctx, courseId, itemId);
         else if (parsed.page === 'book') module.showBook(main, ctx, courseId, itemId, parsed.query);
-        else module.showVideo(main, ctx, courseId, itemId);
+        else module.showVideo(main, ctx, courseId, itemId, parsed.query);
       });
       break;
     case 'admin':
@@ -833,6 +850,20 @@ function updateConnection(connected) {
     }
   }
 }
+// Another device is signed in to this account (or an admin reset it): leave quietly and explain why.
+window.addEventListener(DEVICE_CONFLICT_EVENT, async event => {
+  if (phoneLoginPending || !session || signingOut) return;
+  signingOut = true;
+  setSession(null);
+  try {
+    await firebase.sdk.signOut(firebase.auth);
+  } catch (error) {
+    console.error('Could not sign out after a device conflict:', error);
+  } finally {
+    signingOut = false;
+  }
+  notice.textContent = event.detail;
+});
 window.addEventListener('mission-connection-change', event => updateConnection(event.detail.connected));
 document.querySelector('.offline-retry').addEventListener('click', checkConnection);
 updateConnection(isConnected());

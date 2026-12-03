@@ -8,8 +8,7 @@ async function setup(t) {
   const db = openDatabase(':memory:');
   const users = new Map(['admin', 'one', 'two', 'duplicate', 'pending', 'failed'].map((uid, index) =>
     [uid, {uid, phone: `+91${9000000000 + index}`}]));
-  const server = createApp({db, verifyToken: async token => users.get(token), adminUids: ['admin'],
-    manualPayment: {upiId: 'local@upi', payeeName: 'Local testing'}}).listen(0, '127.0.0.1');
+  const server = createApp({db, verifyToken: async token => users.get(token), adminUids: ['admin']}).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(() => { db.close(); resolve(); })));
   const base = `http://127.0.0.1:${server.address().port}/api`;
@@ -24,14 +23,17 @@ async function setup(t) {
   };
   const course = async (title, isVisible = true, price = 10000) => (await json('/admin/courses', 'POST',
     {title, description: 'Local course', price, isVisible, downloadsEnabled: true}, 'admin', 201)).id;
+  // New purchases are paid through Razorpay, so these tests record the finished order directly.
   const purchase = async (id, user, reference, status = 'approved') => {
-    const order = await json(`/courses/${id}/payment`, 'POST', {reference}, user, 201);
-    if (status !== 'pending') {
-      const response = await request(`/admin/payments/${order.id}/${status === 'approved' ? 'approve' : 'reject'}`,
-        'POST', status === 'approved' ? {} : {note: 'Payment not verified'});
-      assert.equal(response.status, 204, await response.text());
-    }
-    return order.id;
+    await request('/me', 'GET', undefined, user);
+    const orderId = `order-${user}-${id}`;
+    const price = db.prepare('SELECT price FROM courses WHERE id=?').get(id).price;
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO orders (id, uid, course, amount, original_amount, payment_status, transaction_ref, payment_note,
+      submitted_at, payment, reviewed_at, reviewed_by, review_note) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`)
+      .run(orderId, user, id, price, price, status, reference, now, status === 'approved' ? `manual:${orderId}` : null,
+        status === 'pending' ? '' : now, status === 'pending' ? '' : 'admin', status === 'rejected' ? 'Payment not verified' : '');
+    return orderId;
   };
   return {db, request, json, course, purchase};
 }

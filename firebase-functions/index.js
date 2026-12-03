@@ -7,10 +7,8 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
-import QRCode from 'qrcode';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { fail, importQuestions, mobile, pageCount, renderDemoPage, renderPage, renderUnmarkedPage, validateQuestions } from './documents.js';
-import { paymentReference, upiDetails, upiPaymentUri } from './manual-payments.js';
 import { sampleBookPdf, sampleCourses, sampleResources } from './sample-data.js';
 import { registerVideoFileRoute, registerVideoRoutes } from './chapter-videos.js';
 import { registerPublishedRoutes } from './published.js';
@@ -27,7 +25,11 @@ import {courseAnalytics, emailInput} from './course-analytics.js';
 import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from './result-pdf.js';
 import {courseTestView} from './course-test-view.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, firebaseCoupons, registerCouponAdmin} from './coupons.js';
-import {MIN_ORDER_PAISE, razorpayCheckoutFields, razorpayGateway, requireOrderAmount, requireRazorpay, requireValidSignature} from './razorpay.js';
+import {firebaseAccountDeletion, registerDeletionAdmin, registerPublicDeletionRoutes, registerSelfDeletion} from './account-deletion.js';
+import {currentReward, firebaseReferralReward, registerReferralRewardAdmin} from './referral-reward.js';
+import {PHYSICAL_NO_STOCK_NOTE, PHYSICAL_PAID_NOTE, physicalQuantity, shippingAddress} from './physical-orders.js';
+import {activeDevice, checkDevice, firebaseDeviceStore, registerDeviceAdmin, registerDeviceSession} from './device-session.js';
+import {razorpayCheckoutFields, razorpayGateway, requireOrderAmount, requireRazorpay, requireValidSignature} from './razorpay.js';
 
 initializeApp();
 
@@ -40,11 +42,10 @@ const normalizedAdminPhones = new Set([
   '9131463747', '9499772876', '7016660896', '9664651421',
 ]);
 const normalizePhone = value => String(value || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-const isAdmin = (uid, phone) => parameterValue(adminUidsParameter).split(',').map(value => value.trim()).includes(uid) ||
-  normalizedAdminPhones.has(normalizePhone(phone)) ||
+const isAdminPhone = phone => normalizedAdminPhones.has(normalizePhone(phone)) ||
   parameterValue(adminPhonesParameter).split(',').map(normalizePhone).filter(Boolean).includes(normalizePhone(phone));
-const upiIdParameter = defineString('UPI_ID', { default: '' });
-const upiPayeeNameParameter = defineString('UPI_PAYEE_NAME', { default: '' });
+const isAdmin = (uid, phone) => parameterValue(adminUidsParameter).split(',').map(value => value.trim()).includes(uid) ||
+  isAdminPhone(phone);
 const razorpayKeyIdParameter = defineString('RAZORPAY_KEY_ID', { default: '' });
 const razorpayKeySecret = defineSecret('RAZORPAY_KEY_SECRET');
 const firebaseProjectIdParameter = defineString('PUBLIC_PROJECT_ID', { default: '' });
@@ -209,6 +210,9 @@ function createApp() {
   const authLimit = limit(120);
   const paymentLimit = limit(20);
   const coupons = firebaseCoupons(db, value);
+  const accountDeletion = firebaseAccountDeletion({db, auth, value});
+  const referralReward = firebaseReferralReward(db);
+  const devices = firebaseDeviceStore({db, value});
   const gateway = () => razorpayGateway({
     keyId: parameterValue(razorpayKeyIdParameter),
     keySecret: razorpayKeySecret.value() || process.env.RAZORPAY_KEY_SECRET,
@@ -236,39 +240,36 @@ function createApp() {
     } catch (error) {
       fail(401, 'Your sign-in expired or could not be verified.');
     }
-    const user = { uid: decoded.uid, phone: decoded.phone_number, provider: decoded.firebase?.sign_in_provider };
+    const user = { uid: decoded.uid, phone: decoded.phone_number, provider: decoded.firebase?.sign_in_provider,
+      authTime: decoded.auth_time };
     if (typeof user.uid !== 'string' || !user.uid || user.uid.length > 128 ||
-        typeof user.phone !== 'string' || !mobile.test(user.phone) || user.provider !== 'phone') {
+        typeof user.phone !== 'string' || !mobile.test(user.phone) || !['phone', 'password'].includes(user.provider)) {
       fail(403, 'Use a verified Indian mobile number.');
     }
     await db.collection('students').doc(user.uid).set({ phone: user.phone }, { merge: true });
     const student = value(await db.collection('students').doc(user.uid).get());
-    if (student?.disabled) {
+    // Disabled accounts may still delete themselves.
+    if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) {
       return res.status(403).json({
         error: 'This account is disabled. Contact support to request reactivation.', code: 'account-disabled',
       });
     }
     const admin = isAdmin(user.uid, user.phone);
-    req.user = { uid: user.uid, phone: user.phone, admin };
+    // Students may be signed in on one device at a time. Admins and account deletion are exempt.
+    if (!admin && !(req.method === 'DELETE' && req.path === '/me')) {
+      const refused = await checkDevice(devices, {
+        uid: user.uid, header: req.get('X-Device-Id'), userAgent: req.get('User-Agent'),
+        row: { deviceId: student?.deviceId, seenAt: student?.deviceSeenAt },
+      });
+      if (refused) return res.status(403).json(refused);
+    }
+    req.user = { uid: user.uid, phone: user.phone, admin, authTime: user.authTime };
     next();
   };
   const admin = (req, _res, next) => {
     if (!req.user.admin) fail(403, 'Admin access required.');
     next();
   };
-  const paymentDetails = async () => {
-    const setting = value(await db.collection('settings').doc('payment').get());
-    const details = upiDetails({
-      upiId: setting?.upiId ?? parameterValue(upiIdParameter),
-      payeeName: setting?.payeeName ?? parameterValue(upiPayeeNameParameter),
-    });
-    const method = ['upi', 'qr', 'both'].includes(setting?.method) ? setting.method : 'upi';
-    return {
-      ...details, method, customQr: Boolean(setting?.customQr),
-      configured: (method !== 'qr' && details.configured) || (method !== 'upi' && Boolean(setting?.customQr)),
-    };
-  };
-
   api.get('/config', async (_req, res) => {
     const social = value(await db.collection('settings').doc('social').get());
     const { id: _id, ...socialConfig } = social || {};
@@ -278,7 +279,6 @@ function createApp() {
         apiKey: parameterValue(firebaseApiKeyParameter),
         authDomain: parameterValue(firebaseAuthDomainParameter),
       },
-      payment: await paymentDetails(),
       social: socialConfig,
       publishingMedia: true,
     });
@@ -307,32 +307,6 @@ function createApp() {
     if (!Number.isInteger(page) || page < 1 || page > book.demoPages) fail(404, 'Page not found.');
     const [pdf] = await bucket.file(book.demoFile).download();
     res.type('png').send(await processDocument(() => renderDemoPage(pdf, page)));
-  });
-  api.get('/courses/:id/payment-qr', async (req, res) => {
-    const row = await courseForSale(req.params.id);
-    requireActive(row);
-    const payment = await paymentDetails();
-    const setting = value(await db.collection('settings').doc('payment').get());
-    if (setting?.customQr && payment.method !== 'upi') {
-      const [qr] = await bucket.file('payment-config/qr').download();
-      res.type(setting.qrType || 'png').send(qr);
-      return;
-    }
-    const uri = upiPaymentUri(payment, row.price, `Mission Selection ${row.title}`);
-    if (!uri) fail(503, 'UPI payment details are not configured.');
-    res.type('svg').send(await QRCode.toString(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }));
-  });
-  api.get('/payment-qr', async (_req, res) => {
-    const payment = await paymentDetails();
-    const setting = value(await db.collection('settings').doc('payment').get());
-    if (setting?.customQr && payment.method !== 'upi') {
-      const [qr] = await bucket.file('payment-config/qr').download();
-      res.type(setting.qrType || 'png').send(qr);
-      return;
-    }
-    const uri = upiPaymentUri(payment, 100, 'Mission Selection payment');
-    if (!uri) fail(503, 'Payment details are not configured.');
-    res.type('svg').send(await QRCode.toString(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }));
   });
   api.get('/courses/:id/reviews', async (req, res) => {
     const selected = await course(req.params.id);
@@ -391,7 +365,13 @@ function createApp() {
     }
     return { uid, phone: student.phone, admin: isAdmin(uid, student.phone) };
   } });
+  registerPublicDeletionRoutes(api, accountDeletion, rateLimit({
+    windowMs: 60 * 60_000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false,
+    message: { error: 'Too many requests. Try again later.' },
+  }));
   api.use(authLimit, login);
+  registerSelfDeletion(api, accountDeletion);
+  registerDeviceSession(api, devices);
   affairs.routes();
   api.get('/videos/accessible', async (req, res) => {
     const [videos, courses, orders] = await Promise.all([
@@ -444,7 +424,8 @@ function createApp() {
     res.json(updates);
   });
   api.post('/me/disable', async (req, res) => {
-    await db.collection('students').doc(req.user.uid).set({ disabled: true }, { merge: true });
+    await db.collection('students').doc(req.user.uid).set(
+      { disabled: true, deviceId: '', deviceSeenAt: '', deviceName: '' }, { merge: true });
     res.sendStatus(204);
   });
   api.get('/referral', async (req, res) => {
@@ -465,11 +446,13 @@ function createApp() {
       code: referral.code,
       referred_by: referral.referredBy || referral.referred_by || '',
       credits: referral.credits || 0,
+      rewardAmount: await currentReward(referralReward),
     });
   });
   api.post('/referral/apply', async (req, res) => {
     const referralRef = db.collection('referrals').doc(req.user.uid);
     const ownCode = referralCodeFor(req.user.uid);
+    const reward = await currentReward(referralReward);
     await db.runTransaction(async transaction => {
       const mine = value(await transaction.get(referralRef));
       if (mine?.referredBy || mine?.referred_by) {
@@ -494,7 +477,7 @@ function createApp() {
         credits: mine?.credits || 0,
       }, { merge: true });
       transaction.set(db.collection('referrals').doc(referrer.uid), {
-        credits: (referrer.credits || 0) + 100,
+        credits: (referrer.credits || 0) + reward,
       }, { merge: true });
     });
     res.sendStatus(204);
@@ -513,52 +496,56 @@ function createApp() {
       createdAt: order.createdAt,
     }))));
   });
-  api.post('/physical-orders', async (req, res) => {
+  // Physical books are paid only through Razorpay: the order is created after the payment signature is verified.
+  api.post('/physical-orders', (_req, res) => {
+    res.status(410).json({ error: 'Physical books are purchased online with Razorpay.' });
+  });
+  api.post('/physical-orders/razorpay-order', paymentLimit, async (req, res) => {
+    const razorpay = requireRazorpay(gateway());
     const { bookId } = req.body ?? {};
-    const bookRef = typeof bookId === 'string' && bookId
-      ? db.collection('physicalBooks').doc(bookId)
-      : null;
-    const quantity = req.body?.quantity;
-    const id = randomUUID();
-    const orderRef = db.collection('physicalOrders').doc(id);
-    const createdAt = new Date().toISOString();
-    const amount = await db.runTransaction(async transaction => {
-      const book = bookRef ? value(await transaction.get(bookRef)) : null;
-      if (!book || book.active !== true || book.stock < 1) {
-        fail(404, 'This physical book is not available.');
-      }
-      if (!Number.isInteger(quantity) || quantity < 1 || quantity > book.stock || quantity > 5) {
-        fail(422, 'Choose a valid quantity.');
-      }
-      const address = typeof req.body?.address === 'object' && req.body.address !== null ? req.body.address : null;
-      if (!address) fail(422, 'Provide a shipping address.');
-      const fullName = text(address.fullName, 'Full name', 100);
-      const phone = typeof address.phone === 'string' && /^[6-9][0-9]{9}$/.test(address.phone.replace(/\D/g, '')) ?
-        address.phone.replace(/\D/g, '') : null;
-      if (!phone) fail(422, 'Enter a valid 10-digit delivery mobile number.');
-      const completeAddress = [
-        fullName, text(address.line1, 'Address', 300), (address.line2 || '').trim(), text(address.city, 'City', 100),
-        text(address.state, 'State', 100), text(address.pin, 'PIN code', 6), phone,
-      ].filter(Boolean).join('\n');
-      const reference = paymentReference(req.body?.reference);
-      if (!reference) fail(422, 'Enter a valid UPI transaction reference.');
-      const total = quantity * book.price;
-      transaction.create(orderRef, {
-        uid: req.user.uid,
-        book: book.id,
-        quantity,
-        amount: total,
-        transactionRef: reference,
-        address: completeAddress,
-        status: 'pending',
-        reviewNote: '',
-        tracking: '',
-        createdAt,
-        updatedAt: createdAt,
-      });
-      return total;
+    const book = typeof bookId === 'string' && bookId ? value(await db.collection('physicalBooks').doc(bookId).get()) : null;
+    if (!book || book.active !== true || book.stock < 1) fail(404, 'This physical book is not available.');
+    const quantity = physicalQuantity(req.body?.quantity, book.stock);
+    const address = shippingAddress(req.body?.address);
+    const amount = quantity * book.price;
+    checkQuotedAmount(req.body?.expectedAmount, amount);
+    requireOrderAmount(amount);
+    const order = await razorpay.createOrder({ amount, notes: { uid: req.user.uid, physicalBook: book.id } });
+    await db.collection('razorpayPhysicalOrders').doc(order.id).create({
+      uid: req.user.uid, book: book.id, quantity, amount, address, status: 'created', createdAt: new Date().toISOString(),
     });
-    res.status(201).json({ id, amount, status: 'pending' });
+    res.status(201).json({ order_id: order.id, amount: order.amount, currency: order.currency,
+      key_id: razorpay.keyId, description: book.title });
+  });
+  api.post('/physical-orders/razorpay-verify', paymentLimit, async (req, res) => {
+    const razorpay = requireRazorpay(gateway());
+    const fields = razorpayCheckoutFields(req.body);
+    requireValidSignature(razorpay, fields);
+    const pendingRef = db.collection('razorpayPhysicalOrders').doc(fields.orderId);
+    const result = await db.runTransaction(async transaction => {
+      const pending = value(await transaction.get(pendingRef));
+      if (!pending || pending.uid !== req.user.uid) fail(404, 'Payment order not found.');
+      const orderRef = db.collection('physicalOrders').doc(idFor('razorpay', fields.orderId));
+      if (pending.status === 'paid') {
+        if (pending.paymentId !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
+        return { id: orderRef.id, status: value(await transaction.get(orderRef))?.status || 'pending' };
+      }
+      const bookRef = db.collection('physicalBooks').doc(pending.book);
+      const book = value(await transaction.get(bookRef));
+      // Payment is already captured, so a sold-out book becomes a pending order for the admin to resolve.
+      const reserved = Boolean(book) && book.stock >= pending.quantity;
+      const now = new Date().toISOString();
+      const status = reserved ? 'approved' : 'pending';
+      if (reserved) transaction.update(bookRef, { stock: book.stock - pending.quantity });
+      transaction.create(orderRef, {
+        uid: req.user.uid, book: pending.book, quantity: pending.quantity, amount: pending.amount,
+        transactionRef: fields.paymentId, address: pending.address, status,
+        reviewNote: reserved ? PHYSICAL_PAID_NOTE : PHYSICAL_NO_STOCK_NOTE, tracking: '', createdAt: now, updatedAt: now,
+      });
+      transaction.update(pendingRef, { status: 'paid', paymentId: fields.paymentId, paidAt: now });
+      return { id: orderRef.id, status };
+    });
+    res.json({ success: true, ...result });
   });
   api.get('/courses/:id', async (req, res) => {
     const selected = await course(req.params.id);
@@ -650,7 +637,6 @@ function createApp() {
       amount: price,
       credits: referral?.credits || 0,
       onlinePayment: Boolean(gateway()),
-      payment: { ...await paymentDetails(), qr: `/api/courses/${id}/payment-qr` },
       order: item ? {
         id: item.id,
         amount: item.amount,
@@ -670,23 +656,15 @@ function createApp() {
     const discount = code ? couponDiscount(redemption.coupon, redemption.used, course.price) : 0;
     const referral = value(await db.collection('referrals').doc(req.user.uid).get());
     const totals = checkoutAmounts(course.price, discount, Number(referral?.credits || 0), req.body?.useCredits);
-    const payment = await paymentDetails();
-    const uri = totals.amount > 0 && payment.upiId && payment.method !== 'qr' ?
-      upiPaymentUri(payment, totals.amount, `Mission Selection ${course.title}`) : '';
-    const qr = uri ? `data:image/svg+xml;base64,${Buffer.from(await QRCode.toString(uri, {type: 'svg', margin: 1})).toString('base64')}` : '';
-    res.json({...totals, couponCode: code, qr});
+    res.json({...totals, couponCode: code});
   });
+  // Only purchases fully covered by a coupon or referral credits come here; every payment is made through Razorpay.
   api.post('/courses/:id/payment', paymentLimit, async (req, res) => {
     const selected = await courseForSale(req.params.id);
     requireActive(selected);
     const { id } = selected;
     const { uid } = req.user;
     const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
-    const details = await paymentDetails();
-    if (typeof req.body?.note !== 'undefined' && (typeof req.body.note !== 'string' || req.body.note.length > 500)) {
-      fail(422, 'Payment note must be 500 characters or fewer.');
-    }
-    const note = (req.body?.note || '').trim();
     const submittedAt = new Date().toISOString();
     const orderId = idFor(uid, id);
     const orders = db.collection('orders');
@@ -718,16 +696,13 @@ function createApp() {
       const totals = checkoutAmounts(price, discount, Number(referral?.credits || 0), req.body?.useCredits);
       const {amount: amountDue, creditsUsed} = totals;
       checkQuotedAmount(req.body?.expectedAmount, amountDue);
-      if (gateway() && amountDue >= MIN_ORDER_PAISE) fail(409, 'Pay online to purchase this course.');
-      const reference = paymentReference(req.body?.reference);
-      if (amountDue > 0 && !details.configured) fail(503, 'Payment details are not configured.');
-      if (amountDue > 0 && !reference) fail(422, 'Enter a valid UPI transaction reference (4–80 characters).');
+      if (amountDue > 0) fail(409, 'Pay online with Razorpay to purchase this course.');
       if (creditsUsed) transaction.update(referralRef, { credits: Number(referral.credits) - creditsUsed });
       if (code) coupons.reserve(transaction, code, uid, currentOrderRef.id, redemption.coupon);
       result = {
         id: currentOrderRef.id, ...totals, couponCode: code,
-        status: 'pending',
-        reference: reference || (code ? 'COUPON' : 'CREDITS'), submittedAt,
+        status: 'approved',
+        reference: code ? 'COUPON' : 'CREDITS', submittedAt,
       };
       transaction.set(currentOrderRef, {
         uid,
@@ -737,14 +712,14 @@ function createApp() {
         couponCode: code,
         discountAmount: discount,
         creditsUsed,
-        payment: '',
+        payment: `free:${currentOrderRef.id}`,
         paymentStatus: result.status,
         transactionRef: result.reference,
-        paymentNote: note,
+        paymentNote: '',
         reviewNote: '',
         submittedAt,
-        reviewedAt: '',
-        reviewedBy: '',
+        reviewedAt: submittedAt,
+        reviewedBy: 'system',
         createdAt: existing?.createdAt || submittedAt,
       });
     });
@@ -830,7 +805,6 @@ function createApp() {
     res.json({
       amount: book.price,
       onlinePayment: Boolean(gateway()),
-      payment: { ...await paymentDetails(), qr: '/api/payment-qr' },
       order: item ? { id: item.id, amount: item.amount, status: item.paymentStatus,
         reference: item.transactionRef, note: item.paymentNote, reviewNote: item.reviewNote,
         submittedAt: item.submittedAt } : null,
@@ -896,33 +870,9 @@ function createApp() {
     });
     res.json({success: true, status: 'approved'});
   });
-  api.post('/ebooks/:id/payment', paymentLimit, async (req, res) => {
-    const book = value(await db.collection('ebooks').doc(req.params.id).get());
-    if (!book || book.archived) fail(404, 'E-book not found.');
-    const details = await paymentDetails();
-    if (!details.configured) fail(503, 'Payment details are not configured.');
-    const reference = paymentReference(req.body?.reference);
-    if (!reference) fail(422, 'Enter a valid UPI transaction reference (4–80 characters).');
-    const orderId = idFor(req.user.uid, `ebook-${book.id}`);
-    const orderRef = db.collection('ebookOrders').doc(orderId);
-    const submittedAt = new Date().toISOString();
-    await db.runTransaction(async transaction => {
-      const [orderSnapshot, bookSnapshot] = await Promise.all([
-        transaction.get(orderRef), transaction.get(db.collection('ebooks').doc(book.id)),
-      ]);
-      const currentBook = value(bookSnapshot);
-      if (!currentBook || currentBook.archived) fail(404, 'E-book not found.');
-      const existing = value(orderSnapshot);
-      if (existing?.paymentStatus === 'approved') fail(409, 'You already own this e-book.');
-      if (existing?.paymentStatus === 'pending') fail(409, 'A payment request is already waiting for admin review.');
-      transaction.set(orderRef, {
-        uid: req.user.uid, ebook: book.id, amount: currentBook.price, transactionRef: reference,
-        paymentNote: typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : '',
-        payment: '', paymentStatus: 'pending', reviewNote: '', submittedAt,
-        reviewedAt: '', reviewedBy: '', createdAt: existing?.createdAt || submittedAt,
-      });
-    });
-    res.status(201).json({ id: orderId, amount: book.price, status: 'pending', reference, submittedAt });
+  // E-books are paid only through Razorpay; manual UPI proof is no longer accepted.
+  api.post('/ebooks/:id/payment', (_req, res) => {
+    res.status(410).json({ error: 'E-books are purchased online with Razorpay.' });
   });
   api.get('/ebook-orders', async (req, res) => {
     const rows = (await db.collection('ebookOrders').where('uid', '==', req.user.uid).get()).docs
@@ -1402,6 +1352,9 @@ function createApp() {
 
   api.use('/admin', admin);
   registerCouponAdmin(api, coupons);
+  registerReferralRewardAdmin(api, referralReward);
+  registerDeviceAdmin(api, devices);
+  registerDeletionAdmin(api, accountDeletion, { isAdminPhone });
   api.get('/admin/courses', async (req, res) => {
     res.json((await queryCollection('courses')).filter(item => !item.publicLearning &&
       (!item.archived || req.query.includeArchived === '1'))
@@ -1424,7 +1377,7 @@ function createApp() {
         students: new Set(results.map(result => result.uid)).size, attempts: results.length, average};
     }));
     res.json({
-      students: students.length, courses: courses.filter(item => !item.publicLearning && !item.archived).length,
+      students: students.filter(student => !student.deleted).length, courses: courses.filter(item => !item.publicLearning && !item.archived).length,
       purchases: approved.length + ebookOrders.filter(order => Boolean(order.payment)).length,
       revenue: approved.reduce((sum, order) => sum + Number(order.amount || 0), 0) +
         ebookOrders.filter(order => Boolean(order.payment)).reduce((sum, order) => sum + Number(order.amount || 0), 0),
@@ -1510,34 +1463,11 @@ function createApp() {
     });
     res.status(201).json({ id, videoId });
   });
-  api.get('/admin/payment-settings', async (_req, res) => res.json(await paymentDetails()));
-  api.put('/admin/payment-settings', async (req, res) => {
-    const method = req.body?.method;
-    if (!['upi', 'qr', 'both'].includes(method)) fail(422, 'Choose UPI, QR code, or both.');
-    const existing = value(await db.collection('settings').doc('payment').get()) || {};
-    const upi = upiDetails({ upiId: req.body?.upiId, payeeName: req.body?.payeeName });
-    if (method !== 'qr' && !upi.configured) fail(422, 'Enter a valid UPI ID and payee name.');
-    if (method !== 'upi' && !existing.customQr) fail(422, 'Upload a payment QR image before enabling QR checkout.');
-    await db.collection('settings').doc('payment').set({
-      method, upiId: req.body?.upiId || '', payeeName: text(req.body?.payeeName, 'Payee name', 100),
-      customQr: Boolean(existing.customQr), qrType: existing.qrType || '',
-    });
-    res.sendStatus(204);
-  });
-  api.post('/admin/payment-qr', express.raw({ type: /^image\//, limit: '2mb', inflate: false }), async (req, res) => {
-    if (!Buffer.isBuffer(req.body) || req.body.length < 8) fail(400, 'Upload a non-empty PNG, JPEG, or WebP QR image.');
-    const type = req.get('Content-Type') || '';
-    if (!/^image\/(png|jpeg|webp)$/i.test(type)) fail(422, 'Upload a PNG, JPEG, or WebP QR image.');
-    await bucket.file('payment-config/qr').save(req.body, {
-      resumable: false, contentType: type, metadata: { cacheControl: 'public, max-age=300' },
-    });
-    await db.collection('settings').doc('payment').set({ customQr: true, qrType: type }, { merge: true });
-    res.status(201).json({ configured: true });
-  });
   api.get('/admin/students', async (_req, res) => {
-    res.json((await queryCollection('students')).sort((a, b) =>
+    res.json((await queryCollection('students')).filter(student => !student.deleted).sort((a, b) =>
       String(a.name || a.phone).localeCompare(String(b.name || b.phone))).slice(0, 500)
-      .map(student => ({ uid: student.id, phone: student.phone, name: student.name || '', disabled: Boolean(student.disabled) })));
+      .map(student => ({ uid: student.id, phone: student.phone, name: student.name || '', disabled: Boolean(student.disabled),
+        device: activeDevice({ deviceId: student.deviceId, seenAt: student.deviceSeenAt, name: student.deviceName }) })));
   });
   api.post('/admin/students/:uid/status', async (req, res) => {
     const disabled = req.body?.disabled;
