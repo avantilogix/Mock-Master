@@ -64,7 +64,13 @@ export function currentAffairs(api, { db, directory, text, processDocument, look
         if (!pdf || !Number.isInteger(page) || page < 1 || page > pdf.pages) fail(404, 'Page not found.');
         res.type('png').send(await processDocument(() => renderPage(readFileSync(mediaPath(item.id, 'pdf', pdf)), page, req.user.phone)));
       });
-      api.get('/resources/:id/pdf/download', () => fail(403, 'Save this resource inside the app instead.'));
+      api.get('/resources/:id/pdf/download', (req, res) => {
+        const item = resource(req.params.id);
+        const pdf = JSON.parse(item.media).pdf;
+        if (!item.downloads_enabled || !pdf) fail(403, 'Downloading this resource is disabled.');
+        res.type('pdf').attachment(`${item.title.replace(/[^a-z0-9 ._-]+/gi, '_')}.pdf`)
+          .send(readFileSync(mediaPath(item.id, 'pdf', pdf)));
+      });
       api.get('/resources/:id/video/link', (req, res) => {
         const item = resource(req.params.id);
         if (!JSON.parse(item.media).video) fail(404, 'Video not found.');

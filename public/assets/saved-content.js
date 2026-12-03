@@ -136,8 +136,54 @@ export async function downloadQuestionPaper(ctx, test) {
 }
 
 export const downloadMessage = saved => saved ?
-  'Saved in Downloads → Saved on this device. Tap the eye icon to open it.' :
-  'Already saved in Downloads → Saved on this device. Tap the eye icon to open it.';
+  'Saved in Downloads → Saved on this device and sent to the device download dialog.' :
+  'Already saved in Downloads → Saved on this device and sent to the device download dialog again.';
+
+async function exportToDevice(blob, filename) {
+  const extensions = {'application/pdf': 'pdf', 'video/mp4': 'mp4', 'video/webm': 'webm',
+    'video/quicktime': 'mov', 'image/png': 'png'};
+  const extension = extensions[blob.type] || 'bin';
+  const baseName = (filename.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_').trim() || 'Mission Selection')
+    .replace(new RegExp(`\\.${extension}$`, 'i'), '');
+  const safeName = `${baseName}.${extension}`;
+  const nativeDownloads = window.MissionSelectionDownloads;
+  if (nativeDownloads?.begin) {
+    nativeDownloads.begin(JSON.stringify({name: safeName, type: blob.type || 'application/octet-stream'}));
+    try {
+      const chunkSize = 256 * 1024;
+      for (let offset = 0; offset < blob.size; offset += chunkSize) {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error || new Error('Could not prepare this file for download.'));
+          reader.readAsDataURL(blob.slice(offset, Math.min(offset + chunkSize, blob.size)));
+        });
+        if (!nativeDownloads.append(dataUrl.split(',', 2)[1] || '')) {
+          throw new Error('Could not save this file to your device.');
+        }
+      }
+      nativeDownloads.finish();
+    } catch (error) {
+      nativeDownloads.abort();
+      throw error;
+    }
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const link = el('a', {href: url, download: safeName, hidden: ''});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+async function exportSavedToDevice(ctx, item, saved) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const blob = item.deviceDownloadPath ?
+    await api(item.deviceDownloadPath, {ctx, auth: true, blob: true}) :
+    saved && await savedPart(saved, 1);
+  if (blob instanceof Blob) await exportToDevice(blob, item.title);
+}
 
 export async function saveDownload(ctx, item, onProgress) {
   if (!ctx.user?.uid) throw new Error('Sign in before saving content.');
@@ -148,13 +194,18 @@ export async function saveDownload(ctx, item, onProgress) {
       await validateAccess(ctx, {...item, parts: item.pages || 1});
       await removeSaved(ctx.user.uid, existing.type, existing.id);
       await saveContent(ctx, item, onProgress);
+      const saved = (await savedItems(ctx.user.uid)).find(entry => entry.type === item.type && entry.id === item.id);
+      await exportSavedToDevice(ctx, item, saved);
       return true;
     }
     await validateAccess(ctx, existing);
     for (let page = 1; page <= existing.parts; page++) await savedPart(existing, page);
+    await exportSavedToDevice(ctx, item, existing);
     return false;
   }
   await saveContent(ctx, item, onProgress);
+  const saved = (await savedItems(ctx.user.uid)).find(entry => entry.type === item.type && entry.id === item.id);
+  await exportSavedToDevice(ctx, item, saved);
   return true;
 }
 

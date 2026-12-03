@@ -525,6 +525,23 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     res.status(201).json({ order_id: order.id, amount: order.amount, currency: order.currency,
       key_id: gateway.keyId, description: course.title });
   });
+  api.post('/cancel-payment', paymentLimit, (req, res) => {
+    const orderId = req.body?.orderId;
+    if (typeof orderId !== 'string' || !orderId) fail(400, 'Payment order is missing.');
+    for (const [table, status] of [
+      ['razorpay_orders', 'cancelled'],
+      ['razorpay_ebook_orders', 'cancelled'],
+      ['razorpay_physical_orders', 'cancelled'],
+    ]) {
+      const pending = one(`SELECT id FROM ${table} WHERE id=? AND uid=?`, orderId, req.user.uid);
+      if (pending) {
+        run(`UPDATE ${table} SET status=? WHERE id=? AND uid=? AND status='created'`,
+          status, orderId, req.user.uid);
+        break;
+      }
+    }
+    res.json({success: true, status: 'cancelled'});
+  });
   api.post('/verify-payment', paymentLimit, (req, res) => {
     const gateway = requireRazorpay(razorpay);
     const fields = razorpayCheckoutFields(req.body);
@@ -1031,7 +1048,14 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     res.type('png').send(png);
   });
   api.get('/books/:id/pages/:page/download', () => fail(403, 'Save this book inside the app instead.'));
-  api.get('/books/:id/download', () => fail(403, 'Save this book inside the app instead.'));
+  api.get('/books/:id/download', (req, res) => {
+    const book = one(`SELECT b.title, b.course, b.pdf, c.downloads_enabled FROM books b
+      JOIN courses c ON c.id=b.course WHERE b.id=?`, req.params.id);
+    if (!book) fail(404, 'Book not found.');
+    requirePurchase(req, book.course);
+    if (!book.downloads_enabled) fail(403, 'Downloading this book is disabled.');
+    res.type('pdf').attachment(`${book.title.replace(/[^a-z0-9 ._-]+/gi, '_')}.pdf`).send(Buffer.from(book.pdf));
+  });
   api.get('/videos/:id/link', (req, res) => {
     const video = one('SELECT id, course, title, type FROM chapter_videos WHERE id=?', req.params.id);
     if (!video) fail(404, 'Video not found.');
@@ -1594,37 +1618,10 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       String(b.submittedAt).localeCompare(String(a.submittedAt))).slice(0, 200));
   });
   api.post('/admin/payments/:id/approve', (req, res) => {
-    const courseOrder = one('SELECT id, payment_status FROM orders WHERE id=?', req.params.id);
-    const ebookOrder = one('SELECT id, payment_status FROM ebook_orders WHERE id=?', req.params.id);
-    const order = courseOrder || ebookOrder;
-    if (!order) fail(404, 'Payment request not found.');
-    if (order.payment_status === 'approved') return res.sendStatus(204);
-    if (order.payment_status !== 'pending') fail(409, 'Only pending requests can be approved.');
-    const reviewedAt = new Date().toISOString();
-    run(`UPDATE ${courseOrder ? 'orders' : 'ebook_orders'} SET payment=?, payment_status='approved',
-      reviewed_at=?, reviewed_by=?, review_note='' WHERE id=? AND payment_status='pending'`,
-    `manual:${order.id}`, reviewedAt, req.user.uid, order.id);
-    res.sendStatus(204);
+    fail(410, 'Payment approval is no longer required. Payments are processed through Razorpay.');
   });
   api.post('/admin/payments/:id/reject', (req, res) => {
-    const courseOrder = one('SELECT id, uid, payment_status, credits_used FROM orders WHERE id=?', req.params.id);
-    const ebookOrder = one(`SELECT id, uid, payment_status, 0 AS credits_used
-      FROM ebook_orders WHERE id=?`, req.params.id);
-    const order = courseOrder || ebookOrder;
-    if (!order) fail(404, 'Payment request not found.');
-    if (!['pending', 'approved'].includes(order.payment_status)) fail(409, 'This payment was already rejected.');
-    const reviewNote = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
-    if (!reviewNote || reviewNote.length > 500) fail(422, 'Enter a rejection reason (maximum 500 characters).');
-    transaction(() => {
-      if (courseOrder) coupons.release(order.id);
-      if (order.credits_used) run('UPDATE referrals SET credits=credits+? WHERE uid=?',
-        order.credits_used, order.uid);
-      run(`UPDATE ${courseOrder ? 'orders' : 'ebook_orders'} SET payment=${courseOrder ? 'NULL' : "''"}, payment_status='rejected',
-        ${courseOrder ? 'credits_used=0, ' : ''}reviewed_at=?, reviewed_by=?, review_note=?
-        WHERE id=? AND payment_status IN ('pending','approved')`,
-      new Date().toISOString(), req.user.uid, reviewNote, order.id);
-    });
-    res.sendStatus(204);
+    fail(410, 'Payment rejection is no longer required. Payments are processed through Razorpay.');
   });
   const priceInput = value => {
     if (!Number.isInteger(value) || value < 100 || value > 10_000_000) fail(422, 'Price must be ₹1–₹1,00,000.');

@@ -18,7 +18,11 @@ function monitor(page) {
     if (!request.failure()?.errorText.includes('ERR_ABORTED')) failures.push(request.url());
   });
   page.on('download', item => downloads.push(item.suggestedFilename()));
-  return () => { expect(errors).toEqual([]); expect(failures).toEqual([]); expect(downloads).toEqual([]); };
+  return () => {
+    expect(errors).toEqual([]);
+    expect(failures).toEqual([]);
+    expect(downloads.every(name => /\.(pdf|mp4|webm|mov)$/i.test(name))).toBe(true);
+  };
 }
 
 async function area(page, name) {
@@ -170,6 +174,9 @@ test('live visibility keeps schedules, active submissions, saved results and adm
     await learner.getByRole('button', {name: 'Download Question Paper', exact: true}).click();
     await expect(learner.getByText(savedMessage)).toBeVisible();
     await learner.goto('/#progress');
+    const trendBar = learner.locator('.trend-point > span').first();
+    await expect(trendBar).toBeVisible();
+    expect((await trendBar.boundingBox()).height).toBeGreaterThan(2);
     await learner.getByRole('button', {name: `Download ${active} result`, exact: true}).click();
     await expect(learner.getByText(/Already saved in Downloads/)).toBeVisible();
     await learner.goto('/#downloads');

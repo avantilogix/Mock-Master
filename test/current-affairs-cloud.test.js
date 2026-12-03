@@ -44,6 +44,9 @@ test('cloud Current Affairs signs private uploads and publishes only matching co
   const response = () => ({
     status(code) { this.code = code; return this; },
     json(body) { this.body = body; return this; },
+    type(type) { this.contentType = type; return this; },
+    attachment(name) { this.filename = name; return this; },
+    send(body) { this.output = body; return this; },
   });
   const pdf = await PDFDocument.create();
   pdf.addPage();
@@ -117,7 +120,10 @@ test('cloud Current Affairs signs private uploads and publishes only matching co
   assert.match(signed.at(-1).responseDisposition, /^inline/);
   item.downloadsEnabled = true;
   await assert.rejects(handlers.get('GET /resources/:id/video/link')({...read, query: {download: '1'}}, response()), {status: 403});
-  await assert.rejects(handlers.get('GET /resources/:id/pdf/download')(read, response()), {status: 403});
+  const download = response();
+  await handlers.get('GET /resources/:id/pdf/download')(read, download);
+  assert.equal(download.contentType, 'pdf');
+  assert.deepEqual(download.output, bytes);
   await service.remove(id);
   await service.remove(pyqId);
   await service.remove(syllabusId);

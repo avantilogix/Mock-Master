@@ -28,7 +28,19 @@ export function createPaymentDialog() {
   const dialog = el('dialog', {class: 'course-payment-dialog', 'aria-labelledby': titleId},
     el('div', {class: 'course-payment-dialog-header'},
       el('h2', {id: titleId}, 'Payment Options'), close), target);
-  close.addEventListener('click', () => dialog.close());
+  close.addEventListener('click', () => {
+    if (window.confirm) {
+      // The host payment module may set the active state before opening Checkout.
+      if (window.__missionPaymentInProgress && !window.confirm('Cancel this payment? The transaction will be cancelled and you will not be charged.')) return;
+    }
+    dialog.close();
+  });
+  dialog.addEventListener('cancel', event => {
+    if (window.__missionPaymentInProgress) {
+      event.preventDefault();
+      if (window.confirm('Cancel this payment? The transaction will be cancelled and you will not be charged.')) dialog.close();
+    }
+  });
   return {dialog, target};
 }
 export const backLink = (text, href, className = 'page-back') => {
@@ -130,7 +142,9 @@ export const panel = (title, ...children) => el('section', {class: 'panel sectio
 export const idPart = id => encodeURIComponent(String(id));
 
 export function friendlyMessage(text) {
-  const message = String(text || '');
+  const raw = String(text ?? '').trim();
+  const message = !raw || /^(null|undefined)$/i.test(raw) ? '' : raw;
+  if (!message) return 'Something went wrong. Please try again.';
   if (/failed to fetch|network(?:error|[ -]request[ -]failed)|load failed|net::err_|err_(?:name|internet|connection)|\b(?:type|syntax)error\b|stack trace|api route not found|(?:request|upload|download|response|server|http).{0,30}\(\d{3}\)/i.test(message)) {
     return 'Could not connect. Please check your internet connection and try again.';
   }

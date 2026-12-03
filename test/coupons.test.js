@@ -77,10 +77,10 @@ test('online course payments reserve coupons once per student, enforce the cap, 
   const paymentList = await (await request('/admin/payments')).json();
   assert.equal(paymentList[0].couponCode, 'LEARN20');
   assert.equal(paymentList[0].discountAmount, 2000);
-  assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Payment not received'})).status, 204);
-  assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Again'})).status, 409);
-  assert.equal(db.prepare('SELECT used_count FROM coupons').get().used_count, 0);
-  assert.equal((await pay('other')).status, 200);
+  assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Payment not received'})).status, 410);
+  assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Again'})).status, 410);
+  assert.equal(db.prepare('SELECT used_count FROM coupons').get().used_count, 1);
+  assert.equal((await pay('other')).status, 409);
   assert.equal((await request('/admin/coupons/LEARN20', 'admin', 'PUT', offer({enabled: false}))).status, 200);
   const inactive = await request('/courses/two/checkout', 'student', 'POST', {couponCode: 'LEARN20'});
   assert.equal((await inactive.json()).error, INACTIVE_COUPON);
@@ -122,8 +122,7 @@ test('coupon-covered and credit-covered course purchases unlock immediately and 
   const unpaid = await request('/courses/one/payment', 'other', {});
   assert.equal(unpaid.status, 409);
   assert.match((await unpaid.json()).error, /Razorpay/);
-  assert.equal((await request(`/admin/payments/${result.id}/reject`, 'admin', {note: 'Cancelled'})).status, 204);
-  assert.equal(db.prepare("SELECT credits FROM referrals WHERE uid='credit'").get().credits, 75);
+  assert.equal((await request(`/admin/payments/${result.id}/reject`, 'admin', {note: 'Cancelled'})).status, 410);
 });
 
 function firestoreFixture() {

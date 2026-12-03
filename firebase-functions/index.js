@@ -753,6 +753,25 @@ function createApp() {
     res.status(201).json({ order_id: order.id, amount: order.amount, currency: order.currency,
       key_id: razorpay.keyId, description: selected.title });
   });
+  api.post('/cancel-payment', paymentLimit, async (req, res) => {
+    const orderId = req.body?.orderId;
+    if (typeof orderId !== 'string' || !orderId) fail(400, 'Payment order is missing.');
+    const refs = [
+      db.collection('razorpayOrders').doc(orderId),
+      db.collection('razorpayEbookOrders').doc(orderId),
+      db.collection('razorpayPhysicalOrders').doc(orderId),
+    ];
+    for (const ref of refs) {
+      await db.runTransaction(async transaction => {
+        const snapshot = await transaction.get(ref);
+        const pending = value(snapshot);
+        if (pending?.uid === req.user.uid && pending.status === 'created') {
+          transaction.update(ref, {status: 'cancelled', cancelledAt: new Date().toISOString()});
+        }
+      });
+    }
+    res.json({success: true, status: 'cancelled'});
+  });
   api.post('/verify-payment', paymentLimit, async (req, res) => {
     const razorpay = requireRazorpay(gateway());
     const fields = razorpayCheckoutFields(req.body);
@@ -1348,7 +1367,15 @@ function createApp() {
     res.type('png').send(png);
   });
   api.get('/books/:id/pages/:page/download', () => fail(403, 'Save this book inside the app instead.'));
-  api.get('/books/:id/download', () => fail(403, 'Save this book inside the app instead.'));
+  api.get('/books/:id/download', async (req, res) => {
+    const book = value(await db.collection('books').doc(req.params.id).get());
+    if (!book) fail(404, 'Book not found.');
+    await requirePurchase(req.user, book.course);
+    const selectedCourse = await course(book.course);
+    if (!selectedCourse.downloadsEnabled) fail(403, 'Downloading this book is disabled.');
+    const [pdf] = await bucket.file(book.pdfFile || `books/${book.id}.pdf`).download();
+    res.type('pdf').attachment(`${book.title.replace(/[^a-z0-9 ._-]+/gi, '_')}.pdf`).send(pdf);
+  });
 
   api.use('/admin', admin);
   registerCouponAdmin(api, coupons);
@@ -2104,64 +2131,10 @@ function createApp() {
       String(b.submittedAt).localeCompare(String(a.submittedAt))).slice(0, 200));
   });
   api.post('/admin/payments/:id/approve', async (req, res) => {
-    const orderRef = db.collection('orders').doc(req.params.id);
-    const ebookRef = db.collection('ebookOrders').doc(req.params.id);
-    const ref = (await orderRef.get()).exists ? orderRef : ebookRef;
-    await db.runTransaction(async transaction => {
-      const snapshot = await transaction.get(ref);
-      const order = value(snapshot);
-      if (!order) fail(404, 'Payment request not found.');
-      if (order.paymentStatus === 'approved') return;
-      if (order.paymentStatus !== 'pending' && !(ref.path === orderRef.path && legacyCourseOrder(order))) {
-        fail(409, 'Only pending requests can be approved.');
-      }
-      if (ref.id === orderRef.id && ref.path === orderRef.path) {
-        const selected = value(await transaction.get(db.collection('courses').doc(order.course)));
-        if (!selected) fail(404, 'Course not found.');
-        requireActive(selected);
-      } else {
-        const selected = value(await transaction.get(db.collection('ebooks').doc(order.ebook)));
-        if (!selected) fail(404, 'E-book not found.');
-      }
-      transaction.update(ref, {
-        payment: `manual:${order.id}`,
-        paymentStatus: 'approved',
-        reviewedAt: new Date().toISOString(),
-        reviewedBy: req.user.uid,
-        reviewNote: '',
-      });
-    });
-    res.sendStatus(204);
+    fail(410, 'Payment approval is no longer required. Payments are processed through Razorpay.');
   });
   api.post('/admin/payments/:id/reject', async (req, res) => {
-    const orderRef = db.collection('orders').doc(req.params.id);
-    const ebookRef = db.collection('ebookOrders').doc(req.params.id);
-    const ref = (await orderRef.get()).exists ? orderRef : ebookRef;
-    const reviewNote = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
-    if (!reviewNote || reviewNote.length > 500) fail(422, 'Enter a rejection reason (maximum 500 characters).');
-    await db.runTransaction(async transaction => {
-      const snapshot = await transaction.get(ref);
-      const order = value(snapshot);
-      if (!order) fail(404, 'Payment request not found.');
-      if (!['pending', 'approved'].includes(order.paymentStatus) &&
-          !(ref.path === orderRef.path && legacyCourseOrder(order))) fail(409, 'This payment was already rejected.');
-      const reservation = await coupons.readRelease(transaction, order);
-      const referralRef = order.creditsUsed ? db.collection('referrals').doc(order.uid) : null;
-      if (referralRef) {
-        const referral = value(await transaction.get(referralRef));
-        transaction.set(referralRef, { credits: Number(referral?.credits || 0) + order.creditsUsed }, { merge: true });
-      }
-      coupons.release(transaction, reservation);
-      transaction.update(ref, {
-        payment: '',
-        paymentStatus: 'rejected',
-        creditsUsed: 0,
-        reviewedAt: new Date().toISOString(),
-        reviewedBy: req.user.uid,
-        reviewNote,
-      });
-    });
-    res.sendStatus(204);
+    fail(410, 'Payment rejection is no longer required. Payments are processed through Razorpay.');
   });
   api.get('/admin/support', async (_req, res) => {
     const tickets = (await queryCollection('tickets')).sort(byNewest).slice(0, 100);

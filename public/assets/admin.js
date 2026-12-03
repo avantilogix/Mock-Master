@@ -48,7 +48,7 @@ const rupeeInput = () => {
 const toPaise = control => Math.round(control.valueAsNumber * 100);
 
 export function showAdmin(main, ctx, folderTarget = null) {
-  main.append(...heading('Admin workspace', 'Approve course payments, publish learning material, and support students from your phone.'));
+  main.append(...heading('Admin workspace', 'View payment records, publish learning material, and support students from your phone.'));
   const analytics = el('div', {class: 'admin-analytics'});
   main.append(analytics);
   loadInto(analytics, ctx, async () => {
@@ -153,52 +153,34 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const loadPayments = () => loadInto(payments, ctx, async () => {
     const requests = await get('/admin/payments');
     const requestCard = request => {
-      const approve = button('Approve and Unlock');
-      const reject = button('Reject', 'danger secondary');
-      const rejection = el('textarea', {rows: '2', maxlength: '500', placeholder: 'Reason for rejection'});
       const feedback = status();
-      approve.disabled = request.status !== 'pending';
-      reject.disabled = request.status === 'rejected';
-      reject.textContent = request.status === 'approved' ? 'Reject and Revoke Access' : 'Reject';
-      approve.addEventListener('click', () => run(approve, feedback, async () => {
-        await post(`/admin/payments/${idPart(request.id)}/approve`, {json: {}});
-        say(feedback, `${request.course} is now unlocked for ${request.name}.`);
-        setTimeout(loadPayments, 500);
-      }, 'Approving…'));
-      reject.addEventListener('click', () => run(reject, feedback, async () => {
-        if (!rejection.value.trim()) {
-          fieldError(rejection, 'Enter a rejection reason before rejecting this request.');
-          rejection.focus();
-          throw new Error('Enter a rejection reason.');
-        }
-        await post(`/admin/payments/${idPart(request.id)}/reject`, {json: {note: rejection.value.trim()}});
-        say(feedback, 'Request rejected. The student can resubmit payment proof.');
-        setTimeout(loadPayments, 500);
-      }, 'Rejecting…'));
+      const clean = value => typeof value === 'string' && value.trim() && !/^(null|undefined)$/i.test(value.trim()) ?
+        value.trim() : '';
+      const name = clean(request.name) || 'Student';
+      const phone = clean(request.phone);
+      const reference = clean(request.reference) || 'Razorpay';
       const receipt = request.status === 'approved' && request.type === 'course' ?
         button('Download Receipt', 'secondary') : null;
       receipt?.addEventListener('click', () => run(receipt, feedback, async () => {
         say(feedback, downloadMessage(await savePdfDownload(ctx, `/admin/payments/${idPart(request.id)}/receipt.pdf`,
           `${request.course} - Purchase Receipt`)));
       }, 'Preparing receipt…'));
-      const initials = request.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
+      const initials = name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
       if (receipt) receipt.classList.add('payment-receipt-action');
       const requestDetails = el('div', {class: 'payment-request-content'},
         request.couponCode ? el('p', {class: 'coupon-saving'},
           `Coupon ${request.couponCode} · Discount ${new Intl.NumberFormat('en-IN',
             {style: 'currency', currency: 'INR'}).format(request.discountAmount / 100)}`) : null,
-        el('dl', {class: 'payment-summary'}, el('dt', {}, 'UPI Reference'), el('dd', {}, request.reference),
+        el('dl', {class: 'payment-summary'}, el('dt', {}, 'Razorpay Reference'), el('dd', {}, reference),
           el('dt', {}, 'Submitted (IST)'), el('dd', {}, request.submittedAt ? formatDate(request.submittedAt) : 'Unavailable')),
         request.note ? el('p', {class: 'muted'}, request.note) : null,
         request.reviewNote ? el('p', {class: 'rejection'}, request.reviewNote) : null,
-        request.status !== 'rejected' ? field(request.status === 'approved' ?
-          'Revocation Reason' : 'Rejection Reason', rejection) : null,
-        el('div', {class: 'actions'}, approve, reject, receipt), feedback);
+        receipt ? el('div', {class: 'actions'}, receipt) : null, feedback);
       return el('details', {class: 'payment-request admin-course-payment'},
         el('summary', {class: 'payment-request-summary'},
           el('div', {class: 'payment-request-identity'},
             el('span', {class: 'payment-request-avatar', 'aria-hidden': 'true'}, initials),
-            el('div', {}, el('strong', {}, request.name), el('p', {class: 'muted'}, request.phone))),
+            el('div', {}, el('strong', {}, name), el('p', {class: 'muted'}, phone || 'Phone unavailable'))),
           el('div', {class: 'payment-request-summary-meta'},
             el('span', {class: `request-state ${request.status}`}, request.status),
             el('strong', {class: 'payment-request-amount'}, new Intl.NumberFormat('en-IN',
@@ -1062,7 +1044,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
       open: () => openList({label: 'YouTube Videos', managerType: 'videos', list: manager.node, add: findPanel('YouTube Videos'), addLabel: 'Add YouTube Video'})},
     {label: 'Learning Resources', description: 'Current affairs, PYQs, syllabus, and free tests', icon: 'resource-globe',
       open: () => openList({label: 'Learning Resources', managerType: 'resources', list: manager.node, add: findPanel('Publish Learning Resources'), addLabel: 'Add Resource'})},
-    {label: 'Course Payments', description: 'Approve or reject course payment requests', icon: 'wallet',
+    {label: 'Course Payments', description: 'View course and Razorpay payment records', icon: 'wallet',
       open: () => openList({label: 'Course Payments', list: findPanel('Payment Approvals')})},
     {label: 'Coupons', description: 'Timed discounts and student redemption limits', icon: 'wallet',
       open: () => openList({label: 'Coupons', list: coupons.node, onOpen: coupons.reload})},

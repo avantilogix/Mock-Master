@@ -111,6 +111,37 @@ test('first sign-in uses an OTP once; every later sign-in needs only the usernam
   await expect(page.getByText('Hello, asha')).toBeVisible();
 });
 
+test('new signup never opens the reset-password screen', async ({page}) => {
+  const phone = unique();
+  await installFakeFirebase(page);
+  await page.goto('/#signin');
+  await page.getByRole('button', {name: 'New Here? Sign Up with OTP'}).click();
+  await page.getByLabel('Mobile Number').fill(phone);
+  await page.getByRole('checkbox', {name: 'CCE'}).check();
+  await page.getByRole('button', {name: 'Send OTP'}).click();
+  await page.getByLabel('6-Digit OTP').fill('123456');
+  await page.getByRole('button', {name: 'Verify and Sign In'}).click();
+  await expect(page.getByLabel('Username')).toBeVisible();
+  await expect(page.getByLabel('Set Password', {exact: true})).toBeVisible();
+  await expect(page.getByLabel('New Password', {exact: true})).toHaveCount(0);
+  await expect(page.getByRole('button', {name: 'Set New Password'})).toHaveCount(0);
+});
+
+test('signup with an existing password account returns to normal password login', async ({page}) => {
+  const phone = unique();
+  await installFakeFirebase(page, [signedUp(phone)]);
+  await page.goto('/#signin');
+  await page.getByRole('button', {name: 'New Here? Sign Up with OTP'}).click();
+  await page.getByLabel('Mobile Number').fill(phone);
+  await page.getByRole('checkbox', {name: 'CCE'}).check();
+  await page.getByRole('button', {name: 'Send OTP'}).click();
+  await page.getByLabel('6-Digit OTP').fill('123456');
+  await page.getByRole('button', {name: 'Verify and Sign In'}).click();
+  await expect(page.getByText('This mobile number already has an account. Sign in with your username and password.')).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Sign In', exact: true})).toBeVisible();
+  await expect(page.getByLabel('New Password', {exact: true})).toHaveCount(0);
+});
+
 test('forgotten passwords are reset with an OTP and the new password works immediately', async ({page}) => {
   const phone = unique();
   await installFakeFirebase(page, [signedUp(phone)]);

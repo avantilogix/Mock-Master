@@ -17,8 +17,9 @@ export function razorpayGateway({ keyId, keySecret } = {}) {
           amount, currency: 'INR', receipt: `ms_${randomUUID().replaceAll('-', '')}`, notes,
         });
       } catch (error) {
-        console.error('Razorpay order failed:', error?.statusCode, error?.error?.code,
-          error?.statusCode === 401 ? '(API key rejected: check RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET)' : '');
+        const code = error?.error?.code || error?.code || 'UNKNOWN';
+        const description = error?.error?.description || error?.description || error?.message || '';
+        console.error('Razorpay order failed:', error?.statusCode, code, description);
         if (error?.statusCode === 401) fail(503, 'Online payments are temporarily unavailable.');
         fail(500, 'Razorpay could not create the order.');
       }

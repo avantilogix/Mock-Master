@@ -277,7 +277,8 @@ export function showResource(main, ctx, id, action) {
       pdfReader(reader, ctx, {title: item.title, pages: item.media.pdf.pages,
         pagePath: `/resources/${idPart(id)}/pdf/pages`,
         savedItem: item.downloadsEnabled ? {type: 'affairs-pdf', id: String(id), title: item.title,
-          pages: item.media.pdf.pages, pagePath: `/resources/${idPart(id)}/pdf/pages`} : null});
+          pages: item.media.pdf.pages, pagePath: `/resources/${idPart(id)}/pdf/pages`,
+          deviceDownloadPath: `/resources/${idPart(id)}/pdf/download`} : null});
     }
   });
 }

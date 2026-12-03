@@ -20,6 +20,9 @@ export function authError(error) {
     'auth/operation-not-allowed': 'Phone verification is not available right now. Please contact support.',
     'auth/network-request-failed': 'Check your connection and try again.',
     'auth/captcha-check-failed': 'We could not securely verify this request. Please try again.',
+    'auth/missing-recaptcha-token': 'The resend security check expired. Choose Resend OTP again.',
+    'auth/internal-error': 'Firebase could not resend the OTP. Reload the page and try again.',
+    'auth/user-disabled': 'This account is disabled. Contact support.',
     'auth/unauthorized-domain': 'Phone sign-in is unavailable right now. Please contact support.',
     'auth/invalid-app-credential': 'We could not securely verify this app. Please contact support.',
     'auth/app-not-authorized': 'Phone sign-in is unavailable for this app. Please contact support.',
@@ -154,7 +157,9 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
       say(feedback, 'Sending a new code…');
       try {
         await requireLoginConnection();
-        verifier ||= new sdk.RecaptchaVerifier(auth, captcha, {size: 'invisible'});
+        clearVerifier();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        verifier = new sdk.RecaptchaVerifier(auth, captcha, {size: 'invisible'});
         const nextConfirmation = await sdk.signInWithPhoneNumber(auth, number, verifier);
         if (!ctx.current()) {
           clearVerifier();
@@ -213,10 +218,21 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
           authFlow.complete?.(user);
           return;
         }
-        // Accounts that already have a password only get here to reset it, so OTP never replaces the password.
-        if (user.providerData.some(provider => provider.providerId === 'password')) {
-          showPasswordReset(user, mode === 'signup' ?
-            'This mobile number already has an account. Set a new password to continue, or go back and sign in with your username and password.' : '');
+        const hasPassword = user.providerData?.some(provider => provider.providerId === 'password');
+        if (mode === 'signup') {
+          if (hasPassword) {
+            await abandon(user);
+            showPasswordLogin(true, 'This mobile number already has an account. Sign in with your username and password.');
+          } else {
+            showAccountSetup(user);
+          }
+        } else if (mode === 'reset') {
+          if (hasPassword) {
+            showPasswordReset(user);
+          } else {
+            showAccountSetup(user,
+              'This mobile number is verified but has not created a username and password yet. Create them below.');
+          }
         } else {
           showAccountSetup(user);
         }
@@ -230,7 +246,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     }, 'Verifying code…');
   }
 
-  function showAccountSetup(user) {
+  function showAccountSetup(user, intro = '') {
     const username = el('input', {type: 'text', autocomplete: 'username', required: '', minlength: '3', maxlength: '30',
       pattern: '[A-Za-z0-9][A-Za-z0-9._-]{2,29}'});
     rule(username, value => /^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(value) ? '' :
@@ -239,12 +255,17 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     const confirmPassword = el('input', {type: 'password', autocomplete: 'new-password', required: '', minlength: '8', maxlength: '128'});
     const feedback = status();
     const submit = button('Create Account', null, 'submit');
+    const back = iconAction(button('', 'secondary'), 'back', 'Back to Sign In');
     const form = el('form', {},
-      el('p', {class: 'muted'}, 'Phone verified. Set your username and password to finish creating your account. From now on you only need your username and password to sign in; the OTP is used again only to reset your password.'),
+      el('p', {class: 'muted'}, intro || 'Phone verified. Set your username and password to finish creating your account. From now on you only need your username and password to sign in; the OTP is used again only to reset your password.'),
       field('Username', username), field('Set Password', password, 'Use at least 8 characters.'),
-      field('Confirm Password', confirmPassword), submit, feedback);
+      field('Confirm Password', confirmPassword), el('div', {class: 'actions'}, submit, back), feedback);
     section.replaceChildren(form);
     username.focus();
+    back.addEventListener('click', async () => {
+      await abandon(user);
+      showPasswordLogin(true);
+    });
     bindForm(form, submit, feedback, async () => {
       await requireLoginConnection();
       if (password.value !== confirmPassword.value) throw new Error('The passwords do not match.');

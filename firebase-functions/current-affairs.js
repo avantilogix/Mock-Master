@@ -32,7 +32,13 @@ export function currentAffairs(api, { db, bucket, value, text, processDocument }
         const [bytes] = await fileFor(item.id, 'pdf', pdf).download();
         res.type('png').send(await processDocument(() => renderPage(bytes, page, req.user.phone)));
       });
-      api.get('/resources/:id/pdf/download', async () => fail(403, 'Save this resource inside the app instead.'));
+      api.get('/resources/:id/pdf/download', async (req, res) => {
+        const item = await resource(req.params.id);
+        const pdf = item.media?.pdf;
+        if (!item.downloadsEnabled || !pdf) fail(403, 'Downloading this resource is disabled.');
+        const [bytes] = await fileFor(item.id, 'pdf', pdf).download();
+        res.type('pdf').attachment(`${item.title.replace(/[^a-z0-9 ._-]+/gi, '_')}.pdf`).send(bytes);
+      });
       api.get('/resources/:id/video/link', async (req, res) => {
         const item = await resource(req.params.id);
         const video = item.media?.video;

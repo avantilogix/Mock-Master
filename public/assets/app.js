@@ -93,6 +93,9 @@ function guardExamNavigation(guard) {
   };
 }
 setBackHandler(fallback => {
+  if (window.__missionPaymentInProgress) {
+    if (!window.confirm('Cancel this payment? The transaction will be cancelled and you will not be charged.')) return;
+  }
   const editing = main.querySelector('.admin-editor-view[data-editing]');
   if (editing) {
     editing.dispatchEvent(new Event('admin-edit-cancel'));

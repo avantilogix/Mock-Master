@@ -567,6 +567,7 @@ export function showBook(main, ctx, courseId, bookId, query) {
     pdfReader(content, ctx, {...book,
       pagePath: `/books/${idPart(bookId)}/pages`,
       savedItem: downloadsEnabled ? {type: 'course-pdf', id: String(bookId), courseId,
-        title: book.title, pages: book.pages, pagePath: `/books/${idPart(bookId)}/pages`} : null});
+        title: book.title, pages: book.pages, pagePath: `/books/${idPart(bookId)}/pages`,
+        deviceDownloadPath: `/books/${idPart(bookId)}/download`} : null});
   });
 }

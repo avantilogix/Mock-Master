@@ -7,7 +7,8 @@ import {backLink, bindForm, button, confirmDelete, el, expandableSummary, field,
 
 async function download(ctx, item) {
   return saveDownload(ctx, {type: 'free-material', id: item.id, title: item.title, pages: item.pages,
-    updatedAt: item.updatedAt, pagePath: `/free-materials/${idPart(item.id)}/pages`});
+    updatedAt: item.updatedAt, pagePath: `/free-materials/${idPart(item.id)}/pages`,
+    deviceDownloadPath: `/free-materials/${idPart(item.id)}/download`});
 }
 
 function downloadButton(ctx, item, feedback) {

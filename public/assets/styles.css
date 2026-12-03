@@ -481,8 +481,8 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 .chart-head h2, .chart-head p { margin-bottom: .1rem; }
 .chart-head .field { width: 10rem; }
 .score-trend { display: flex; align-items: end; gap: .55rem; height: 11rem; padding: 1rem .35rem .2rem; border-bottom: 1px solid var(--line); background-image: linear-gradient(to top, transparent 24%, #ece8f5 25%, transparent 26%, transparent 49%, #ece8f5 50%, transparent 51%, transparent 74%, #ece8f5 75%, transparent 76%); }
-.trend-point { display: grid; align-content: end; justify-items: center; gap: .35rem; flex: 1; height: 100%; min-width: 1rem; }
-.trend-point > span { display: block; width: min(100%, 2rem); border-radius: .45rem .45rem .2rem .2rem; background: linear-gradient(#8a69f0, #5b43d6); }
+.trend-point { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: .35rem; flex: 1; height: 100%; min-width: 1rem; }
+.trend-point > span { display: block; flex: 0 0 auto; width: min(100%, 2rem); min-height: 3px; border-radius: .45rem .45rem .2rem .2rem; background: linear-gradient(#8a69f0, #5b43d6); }
 .trend-point small { color: var(--muted); font-size: .65rem; font-weight: 700; }
 .mission-progress-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: .8rem; border-bottom: 1px solid var(--line); }
 .mission-progress-row:last-child { border-bottom: 0; }

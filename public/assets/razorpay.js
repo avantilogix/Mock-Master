@@ -3,6 +3,29 @@ import {api} from './services.js';
 const CHECKOUT_SCRIPT = 'https://checkout.razorpay.com/v1/checkout.js';
 const PAYMENT_CANCELLED = 2;
 let scriptLoad;
+let activePayment = null;
+let paymentUnloadGuard = null;
+
+export function paymentInProgress() { return Boolean(activePayment); }
+
+export function cancelPaymentWarning() {
+  return window.confirm('Cancel this payment? The transaction will be cancelled and you will not be charged.');
+}
+
+function paymentCancelledError(description) {
+  const error = new Error(typeof description === 'string' && description.trim() ?
+    description.trim() : 'Payment cancelled. You have not been charged.');
+  error.code = 'payment-cancelled';
+  return error;
+}
+
+function paymentFailureError(description) {
+  const message = typeof description === 'string' && description.trim() ?
+    description.trim() : 'Payment failed. Please try again.';
+  const error = new Error(message);
+  error.code = 'payment-failed';
+  return error;
+}
 
 function loadCheckout() {
   if (window.Razorpay) return Promise.resolve();
@@ -25,17 +48,27 @@ function openNativeCheckout(order) {
   return new Promise((resolve, reject) => {
     window.onNativeRazorpayResult = result => {
       delete window.onNativeRazorpayResult;
-      if (result?.ok) {
+      if (!result || typeof result !== 'object') {
+        reject(paymentCancelledError());
+      } else if (result.ok) {
+        if (!result.razorpay_payment_id || !result.razorpay_order_id || !result.razorpay_signature) {
+          reject(paymentFailureError('Payment response was incomplete. Please try again.'));
+          return;
+        }
         resolve({razorpay_payment_id: result.razorpay_payment_id, razorpay_order_id: result.razorpay_order_id,
           razorpay_signature: result.razorpay_signature});
-      } else if (result?.code === PAYMENT_CANCELLED) {
-        reject(new Error('Payment cancelled. You have not been charged.'));
+      } else if (result?.code === PAYMENT_CANCELLED || result?.cancelled === true || !result?.description) {
+        reject(paymentCancelledError(result?.description));
       } else {
-        reject(new Error(result?.description || 'Payment failed. Please try again.'));
+        reject(paymentFailureError(result.description));
       }
     };
-    window.MissionSelectionPayments.open(JSON.stringify({key: order.key_id, amount: order.amount,
-      order_id: order.order_id, description: order.description}));
+    try {
+      window.MissionSelectionPayments.open(JSON.stringify({key: order.key_id, amount: order.amount,
+        order_id: order.order_id, description: order.description}));
+    } catch (error) {
+      reject(paymentFailureError(error?.message));
+    }
   });
 }
 
@@ -49,8 +82,14 @@ function openWebCheckout(order, {onFailed}) {
       description: order.description,
       order_id: order.order_id,
       theme: {color: '#0d57b8'},
-      handler: resolve,
-      modal: {ondismiss: () => reject(new Error('Payment cancelled. You have not been charged.'))},
+      handler: payment => {
+        if (!payment?.razorpay_payment_id || !payment?.razorpay_order_id || !payment?.razorpay_signature) {
+          reject(paymentFailureError('Payment response was incomplete. Please try again.'));
+          return;
+        }
+        resolve(payment);
+      },
+      modal: {ondismiss: () => reject(paymentCancelledError())},
     });
     // The modal stays open after a failure so the student can retry; only dismissal ends the attempt.
     checkout.on('payment.failed', event => onFailed(event.error?.description || 'Payment failed. Please try again.'));
@@ -63,18 +102,42 @@ export async function payWithRazorpay({ctx, courseId, ebookId, couponCode, useCr
   const verifyPath = ebookId ? '/ebooks/razorpay-verify' : '/verify-payment';
   const order = await api(createPath, {ctx, auth: true, method: 'POST',
     json: ebookId ? {expectedAmount} : {courseId, couponCode, useCredits, expectedAmount}});
-  let payment;
-  if (window.MissionSelectionPayments) {
-    onOpen();
-    payment = await openNativeCheckout(order);
-  } else {
-    await loadCheckout();
-    onOpen();
-    payment = await openWebCheckout(order, {onFailed});
-  }
   try {
+    activePayment = {orderId: order.order_id, ebookId: ebookId || null, courseId: courseId || null};
+    window.__missionPaymentInProgress = true;
+    paymentUnloadGuard = event => {
+      event.preventDefault();
+      event.returnValue = 'Cancel this payment?';
+    };
+    window.addEventListener('beforeunload', paymentUnloadGuard);
+    let payment;
+    if (window.MissionSelectionPayments) {
+      onOpen();
+      payment = await openNativeCheckout(order);
+    } else {
+      await loadCheckout();
+      onOpen();
+      payment = await openWebCheckout(order, {onFailed});
+    }
     return await api(verifyPath, {ctx, auth: true, method: 'POST', json: payment});
   } catch (error) {
-    throw new Error(`${error.message} Your payment ID is ${payment.razorpay_payment_id}; contact support if the ${ebookId ? 'e-book' : 'course'} is not unlocked.`);
+    if (error.code === 'payment-cancelled') {
+      try {
+        await api('/cancel-payment', {ctx, auth: true, method: 'POST',
+          json: {orderId: order.order_id, ebookId: ebookId || null, courseId: courseId || null}});
+      } catch { /* A cancelled order is harmless even if cleanup briefly fails. */ }
+      throw error;
+    }
+    if (error.code === 'payment-failed') throw error;
+    const paymentId = error?.paymentId || '';
+    throw new Error(paymentId ?
+      `${error.message} Your payment ID is ${paymentId}; contact support if the ${ebookId ? 'e-book' : 'course'} is not unlocked.` :
+      error.message || 'Payment could not be completed. Please try again.');
+  } finally {
+    activePayment = null;
+    window.__missionPaymentInProgress = false;
+    if (paymentUnloadGuard) window.removeEventListener('beforeunload', paymentUnloadGuard);
+    paymentUnloadGuard = null;
+    delete window.onNativeRazorpayResult;
   }
 }

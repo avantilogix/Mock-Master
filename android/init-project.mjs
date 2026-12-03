@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { ConsoleLog, TwaGenerator, TwaManifest } from '@bubblewrap/core';
 
 const target = resolve('android/generated');
-const appVersion = 26;
+const appVersion = 30;
 const razorpayCheckoutVersion = '1.6.41';
 const keystore = process.env.MISSION_SELECTION_KEYSTORE_PATH;
 if (!keystore) throw new Error('Set MISSION_SELECTION_KEYSTORE_PATH.');
@@ -39,6 +39,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.content.SharedPreferences;
+import android.app.AlertDialog;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -52,6 +53,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import android.util.Base64;
 
 import com.razorpay.Checkout;
 import com.razorpay.PaymentData;
@@ -60,6 +62,11 @@ import com.razorpay.PaymentResultWithDataListener;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 
@@ -68,6 +75,7 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
     private static final String START_URL = "https://" + HOST + "/";
     private static final String OFFLINE_HTML = ${JSON.stringify(offlineHtml)};
     private static final int CHOOSE_FILES = 2401;
+    private static final int SAVE_DOWNLOAD = 2402;
     private WebView webView;
     private FrameLayout content;
     private View fullscreenVideo;
@@ -76,6 +84,10 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
     private int previousSystemUi;
     private boolean wasFullscreen;
     private ValueCallback<Uri[]> pendingFiles;
+    private boolean paymentInProgress;
+    private File pendingDownload;
+    private String pendingDownloadName;
+    private String pendingDownloadType;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -166,6 +178,7 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
         settings.setUserAgentString(settings.getUserAgentString() + " MissionSelectionSecureApp/${appVersion}");
         Checkout.preload(getApplicationContext());
         webView.addJavascriptInterface(new PaymentBridge(), "MissionSelectionPayments");
+        webView.addJavascriptInterface(new DownloadBridge(), "MissionSelectionDownloads");
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -204,6 +217,60 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
         }
     }
 
+    private class DownloadBridge {
+            @JavascriptInterface
+            public boolean begin(String request) {
+                try {
+                    JSONObject input = new JSONObject(request);
+                    abortDownload();
+                    pendingDownloadName = input.getString("name");
+                    pendingDownloadType = input.optString("type", "application/octet-stream");
+                    pendingDownload = File.createTempFile("mission-selection-", ".download", getCacheDir());
+                    return true;
+                } catch (Exception error) {
+                    abortDownload();
+                    return false;
+                }
+            }
+
+            @JavascriptInterface
+            public boolean append(String data) {
+                if (pendingDownload == null) return false;
+                try (FileOutputStream output = new FileOutputStream(pendingDownload, true)) {
+                    output.write(Base64.decode(data, Base64.DEFAULT));
+                    return true;
+                } catch (Exception error) {
+                    return false;
+                }
+            }
+
+            @JavascriptInterface
+            public void finish() {
+                if (pendingDownload == null || pendingDownloadName == null) return;
+                runOnUiThread(LauncherActivity.this::finishDownload);
+            }
+
+            @JavascriptInterface
+            public void abort() {
+                abortDownload();
+            }
+    }
+
+    private void finishDownload() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(pendingDownloadType);
+        intent.putExtra(Intent.EXTRA_TITLE, pendingDownloadName);
+        startActivityForResult(intent, SAVE_DOWNLOAD);
+    }
+
+    private void abortDownload() {
+        if (pendingDownload != null) pendingDownload.delete();
+        pendingDownload = null;
+        pendingDownloadName = null;
+        pendingDownloadType = null;
+    }
+
     private void startPayment(String request) {
         String page = webView.getUrl();
         if (page == null || !HOST.equals(Uri.parse(page).getHost())) {
@@ -228,6 +295,7 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
             options.put("theme.color", "#0D57B8");
             Checkout checkout = new Checkout();
             checkout.setKeyID(key);
+            paymentInProgress = true;
             checkout.open(this, options);
         } catch (JSONException | RuntimeException error) {
             reportPayment(1, "Could not start the payment. Please try again.");
@@ -236,6 +304,12 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
 
     @Override
     public void onPaymentSuccess(String paymentId, PaymentData data) {
+        paymentInProgress = false;
+        if (paymentId == null || data == null || data.getOrderId() == null ||
+                data.getSignature() == null) {
+            reportPayment(4, "Payment response was incomplete. Please try again.");
+            return;
+        }
         try {
             JSONObject result = new JSONObject();
             result.put("ok", true);
@@ -250,16 +324,22 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
 
     @Override
     public void onPaymentError(int code, String response, PaymentData data) {
+        paymentInProgress = false;
         String message = response;
         try {
-            message = new JSONObject(response).getJSONObject("error").getString("description");
+            if (response != null) message = new JSONObject(response).getJSONObject("error").getString("description");
         } catch (JSONException | RuntimeException ignored) {
             // The SDK sometimes returns plain text instead of Razorpay's JSON error.
         }
-        reportPayment(code, message);
+        if (code == 2 || message == null || message.trim().isEmpty()) {
+            reportPayment(2, "Payment cancelled. You have not been charged.");
+        } else {
+            reportPayment(code, message);
+        }
     }
 
     private void reportPayment(int code, String message) {
+        paymentInProgress = false;
         try {
             JSONObject result = new JSONObject();
             result.put("ok", false);
@@ -284,6 +364,31 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SAVE_DOWNLOAD) {
+            File file = pendingDownload;
+            String name = pendingDownloadName;
+            pendingDownload = null;
+            pendingDownloadName = null;
+            pendingDownloadType = null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || file == null) {
+                if (file != null) file.delete();
+                Toast.makeText(this, "Download cancelled.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try (InputStream input = new FileInputStream(file);
+                 OutputStream output = getContentResolver().openOutputStream(data.getData())) {
+                if (output == null) throw new IllegalStateException("No output stream");
+                byte[] buffer = new byte[64 * 1024];
+                for (int count; (count = input.read(buffer)) != -1;) output.write(buffer, 0, count);
+                Toast.makeText(this, name + " saved to your device.", Toast.LENGTH_LONG).show();
+            } catch (Exception error) {
+                Toast.makeText(this, "Could not save this file to your device.",
+                        Toast.LENGTH_LONG).show();
+            } finally {
+                file.delete();
+            }
+            return;
+        }
         if (requestCode != CHOOSE_FILES || pendingFiles == null) return;
         if (resultCode != RESULT_OK || data == null) {
             finishFileSelection(null);
@@ -341,6 +446,17 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
 
     @Override
     public void onBackPressed() {
+        if (paymentInProgress) {
+            new AlertDialog.Builder(this)
+                .setTitle("Cancel payment?")
+                .setMessage("The Razorpay transaction will be cancelled and you will not be charged.")
+                .setNegativeButton("Keep Paying", null)
+                .setPositiveButton("Cancel", (dialog, which) -> {
+                    reportPayment(2, "Payment cancelled. You have not been charged.");
+                })
+                .show();
+            return;
+        }
         if (fullscreenVideo != null) hideFullscreenVideo();
         else if (webView.canGoBack()) webView.goBack();
         else super.onBackPressed();
@@ -349,6 +465,7 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
     @Override
     protected void onDestroy() {
         finishFileSelection(null);
+        abortDownload();
         hideFullscreenVideo();
         webView.loadUrl("about:blank");
         webView.destroy();

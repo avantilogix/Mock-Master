@@ -396,17 +396,11 @@ test('admin approval grants only the confirmed student access to their course, t
   const pending = await (await request('/admin/payments', 'admin')).json();
   assert.equal(pending.length, 1);
   assert.equal(pending[0].reference, 'UPI123456789');
-  assert.equal((await request(`/admin/payments/${requestId}/reject`, 'admin', 'POST', { note: '' })).status, 422);
-  assert.equal((await request(`/admin/payments/${requestId}/reject`, 'admin', 'POST', { note: 'Reference not visible in account' })).status, 204);
-  const rejected = await (await request(`${path}/payment`, 'buyer')).json();
-  assert.equal(rejected.order.status, 'rejected');
-  assert.equal(rejected.order.reviewNote, 'Reference not visible in account');
-  legacyRequest('UPI987654321');
+  assert.equal((await request(`/admin/payments/${requestId}/reject`, 'admin', 'POST', { note: '' })).status, 410);
   assert.equal((await request(`/admin/payments/${requestId}/approve`, 'other', 'POST')).status, 403);
-  assert.equal((await request(`/admin/payments/${requestId}/approve`, 'admin', 'POST')).status, 204);
-  assert.equal((await request(`/admin/payments/${requestId}/approve`, 'admin', 'POST')).status, 204);
-  assert.deepEqual((await (await request('/me', 'buyer')).json()).purchases, [id]);
-  assert.equal((await request(path, 'buyer')).status, 200);
+  assert.equal((await request(`/admin/payments/${requestId}/approve`, 'admin', 'POST')).status, 410);
+  assert.deepEqual((await (await request('/me', 'buyer')).json()).purchases, []);
+  assert.equal((await request(path, 'buyer')).status, 403);
   if (bookId) assert.equal((await request(`/books/${bookId}/pages/2`, 'buyer')).status, 200);
   assert.equal((await (await request(path, 'buyer')).json()).tests[0].folderId, testFolder.id);
   assert.equal((await (await request(path, 'buyer')).json()).books[0].folderId,
@@ -520,13 +514,15 @@ test('admin approval grants only the confirmed student access to their course, t
       {...course, downloadsEnabled: true})).status, 204);
     assert.equal((await request(downloadPath, 'buyer')).status, 403);
     assert.equal((await request(bookDownloadPath, 'other')).status, 403);
-    assert.equal((await request(bookDownloadPath, 'buyer')).status, 403);
+    const download = await request(bookDownloadPath, 'buyer');
+    assert.equal(download.status, 200);
+    assert.equal(download.headers.get('content-type'), 'application/pdf');
     const clean = Buffer.from(await (await request(pagePath, 'buyer')).arrayBuffer());
     const cleanOtherPhone = Buffer.from(await (await request(pagePath, 'admin')).arrayBuffer());
     assert.deepEqual(clean, cleanOtherPhone);
   }
   assert.equal((await request(`/admin/payments/${requestId}/reject`, 'admin', 'POST',
-    {note: 'Payment reversed'})).status, 204);
+    {note: 'Payment reversed'})).status, 410);
   assert.equal((await request(path, 'buyer')).status, 403);
   assert.equal((await request(bookDownloadPath, 'buyer')).status, 403);
   assert.equal((await request(testPath, 'buyer')).status, 403);
@@ -580,7 +576,7 @@ test('credit-covered course purchases unlock immediately and admin rejection res
   assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 403);
   db.prepare("UPDATE orders SET payment=? WHERE id=?").run(`free:${order.id}`, order.id);
   assert.equal((await request(`/admin/payments/${order.id}/reject`, 'buyer', 'POST', {note: 'Nope'})).status, 403);
-  assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Revoked'})).status, 204);
+  assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Revoked'})).status, 410);
   assert.equal((await request(`/courses/${course.id}`, 'buyer')).status, 403);
   assert.equal(db.prepare('SELECT credits FROM referrals WHERE uid=?').get('buyer').credits, 100);
 });
@@ -736,7 +732,9 @@ test('Current Affairs publishes completed media, protects viewing and enforces d
   assert.equal(replacedResource.media.pdf.pages, 2);
   assert.equal(replacedResource.media.video.size, video.length);
   assert.equal((await request(`/resources/${id}/pdf/pages/2`, 'student')).status, 200);
-  assert.equal((await request(`/resources/${id}/pdf/download`, 'student')).status, 403);
+  const resourceDownload = await request(`/resources/${id}/pdf/download`, 'student');
+  assert.equal(resourceDownload.status, 200);
+  assert.equal(resourceDownload.headers.get('content-type'), 'application/pdf');
   assert.equal((await request(`/resources/${id}/video/link?download=1`, 'student')).status, 403);
   assert.equal((await request(editPath, 'admin', 'PUT', {...edit, downloadsEnabled: false})).status, 200);
   const managed = await (await request('/admin/published')).json();
@@ -784,7 +782,9 @@ test('Current Affairs publishes completed media, protects viewing and enforces d
   assert.equal(pyqResource.media.pdf.pages, 1);
   assert.equal(pyqResource.downloadsEnabled, true);
   assert.equal((await request(`/resources/${pyqId}/pdf/pages/1`, 'student')).status, 200);
-  assert.equal((await request(`/resources/${pyqId}/pdf/download`, 'student')).status, 403);
+  const pyqDownload = await request(`/resources/${pyqId}/pdf/download`, 'student');
+  assert.equal(pyqDownload.status, 200);
+  assert.equal(pyqDownload.headers.get('content-type'), 'application/pdf');
   const pyqEdit = await request(`/admin/published/resources/${pyqId}`, 'admin', 'PUT',
     {...pyq, uploadId: undefined, title: 'Updated PYQ PDF', summary: 'Updated summary', downloadsEnabled: false});
   assert.equal(pyqEdit.status, 200);
@@ -937,7 +937,7 @@ test('standalone e-books are paid online only, legacy manual orders can still be
     VALUES (?, 'buyer', ?, 9900, 'UPI123456789', ?)`).run(orderId, id, new Date().toISOString());
   const payments = await (await request('/admin/payments', 'admin')).json();
   assert.equal(payments.find(item => item.id === orderId).type, 'ebook');
-  assert.equal((await request(`/admin/payments/${orderId}/approve`, 'admin', 'POST', {})).status, 204);
+  assert.equal((await request(`/admin/payments/${orderId}/approve`, 'admin', 'POST', {})).status, 410);
   assert.equal((await request(`/ebooks/${id}/pages/1`, 'buyer')).headers.get('content-type'), 'image/png');
   assert.equal((await request(`/ebooks/${id}/download`, 'buyer')).status, 403);
   const updated = {title: 'Complete Guide Updated', description: 'Updated revision book', price: 10900};
@@ -956,11 +956,8 @@ test('standalone e-books are paid online only, legacy manual orders can still be
   assert.deepEqual(await replaced.json(), {pages: 2});
   assert.equal((await request(`/ebooks/${id}/pages/2`, 'buyer')).status, 200);
   assert.equal((await request(`/admin/payments/${orderId}/reject`, 'admin', 'POST',
-    {note: 'Transaction could not be verified'})).status, 204);
-  assert.equal((await request(`/ebooks/${id}/pages/1`, 'buyer')).status, 403);
-  const rejected = (await (await request('/ebook-orders', 'buyer')).json())[0];
-  assert.equal(rejected.status, 'rejected');
-  assert.equal(rejected.reviewNote, 'Transaction could not be verified');
+    {note: 'Transaction could not be verified'})).status, 410);
+  assert.equal((await request(`/ebooks/${id}/pages/1`, 'buyer')).status, 200);
   const removed = await request(`/admin/ebooks/${id}`, 'admin', 'DELETE');
   assert.deepEqual(await removed.json(), {deleted: false, archived: true});
   assert.equal((await (await request('/ebooks')).json()).some(book => book.id === id), false);
