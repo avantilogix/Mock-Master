@@ -285,7 +285,10 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
             if (!key.startsWith("rzp_") || !orderId.startsWith("order_") || amount < 100) {
                 throw new JSONException("Invalid payment request.");
             }
-            String description = input.optString("description", "Course purchase");
+            String description = input.optString("description", "");
+            if (description == null) description = "";
+            description = description.trim();
+            if (description.isEmpty()) description = "Course purchase";
             JSONObject options = new JSONObject();
             options.put("name", "Mission Selection");
             options.put("description", description.length() > 100 ? description.substring(0, 100) : description);

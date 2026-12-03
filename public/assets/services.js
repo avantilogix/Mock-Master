@@ -1,4 +1,3 @@
-import {restoreCompletedSession} from './auth-persistence.js';
 import {connectionFailed} from './connection.js';
 
 const firebaseBase = 'https://www.gstatic.com/firebasejs/11.10.0/';
@@ -103,17 +102,15 @@ export async function firebaseAuth() {
     import(`${firebaseBase}firebase-auth.js`)
   ]);
   const auth = sdk.getAuth(initializeApp(config.firebase));
-  const passwordAuth = sdk.getAuth(initializeApp(config.firebase, 'password-verification'));
-  await restoreCompletedSession(sdk, auth);
-  await sdk.setPersistence(passwordAuth, sdk.inMemoryPersistence);
-  await sdk.signOut(passwordAuth);
-  return {sdk, auth, passwordAuth, personalTimetable: config.personalTimetable,
+  await sdk.setPersistence(auth, sdk.browserLocalPersistence);
+  return {sdk, auth, personalTimetable: config.personalTimetable,
     publishingMedia: config.publishingMedia === true};
 }
 
 // Local development only: the server enables this with `npm run start:dummy`.
 function dummyAuth() {
   const key = 'mission-selection-dummy-phone';
+  const accountsKey = 'mission-selection-dummy-accounts';
   const listeners = new Set();
   const userFor = phone => ({uid: `dummy-${phone.slice(1)}`, phoneNumber: phone, getIdToken: async () => `dummy:${phone}`});
   const saved = localStorage.getItem(key);
@@ -132,16 +129,37 @@ function dummyAuth() {
       localStorage.removeItem(key);
       update(null);
     },
-    RecaptchaVerifier: class { clear() {} },
-    async signInWithPhoneNumber(_auth, phone) {
-      return {
-        async confirm(code) {
-          if (code !== '123456') throw Object.assign(new Error('Invalid code'), {code: 'auth/invalid-verification-code'});
-          localStorage.setItem(key, phone);
-          update(userFor(phone));
-        }
-      };
-    }
+    async createUserWithEmailAndPassword(_auth, email, password) {
+      const username = email.split('@')[0];
+      const phone = '+91' + String(Date.now()).slice(-10).replace(/^/, '9');
+      const accounts = JSON.parse(localStorage.getItem(accountsKey) || '{}');
+      if (accounts[username]) throw Object.assign(new Error('taken'), {code: 'auth/email-already-in-use'});
+      accounts[username] = {password, phone};
+      localStorage.setItem(accountsKey, JSON.stringify(accounts));
+      const user = {...userFor(phone), email, displayName: username};
+      localStorage.setItem(key, phone);
+      update(user);
+      return {user};
+    },
+    async signInWithEmailAndPassword(_auth, email, password) {
+      const username = email.split('@')[0];
+      const accounts = JSON.parse(localStorage.getItem(accountsKey) || '{}');
+      if (!accounts[username] || accounts[username].password !== password) {
+        throw Object.assign(new Error('bad'), {code: 'auth/invalid-credential'});
+      }
+      const phone = accounts[username].phone;
+      const user = {...userFor(phone), email, displayName: username};
+      localStorage.setItem(key, phone);
+      update(user);
+      return {user};
+    },
+    async updateProfile(user, {displayName}) { user.displayName = displayName; },
+    async updatePasswordByUsername(username, password) {
+      const accounts = JSON.parse(localStorage.getItem(accountsKey) || '{}');
+      if (!accounts[username]) throw Object.assign(new Error('Account not found'), {code: 'auth/user-not-found'});
+      accounts[username].password = password;
+      localStorage.setItem(accountsKey, JSON.stringify(accounts));
+    },
   };
   return {sdk, auth};
 }

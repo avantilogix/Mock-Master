@@ -39,5 +39,5 @@ const app = createApp({
 });
 app.listen(port, host, () => {
   console.log(`Mission Selection listening on ${host}:${port}`);
-  if (dummyLogin) console.log('Dummy sign-in enabled: any mobile number, OTP 123456. Admin: 99999 99999.');
+  if (dummyLogin) console.log('Dummy sign-in enabled: email OTP 123456.');
 });

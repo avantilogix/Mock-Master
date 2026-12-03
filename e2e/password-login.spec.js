@@ -26,19 +26,18 @@ export const onAuthStateChanged = (auth, listener) => {
   return () => auth.listeners.delete(listener);
 };
 export const signOut = async auth => publish(auth, null);
-export class RecaptchaVerifier { clear() {} }
-export const signInWithPhoneNumber = async (auth, phone) => ({
-  async confirm(code) {
-    if (code !== '123456') throw Object.assign(new Error('bad code'), {code: 'auth/invalid-verification-code'});
-    if (!accounts.has(phone)) accounts.set(phone, {uid: 'fake-' + phone.slice(3), phone, email: null, password: null, displayName: ''});
-    const user = userFor(accounts.get(phone), 'phone');
-    publish(auth, user);
-    return {user};
-  },
-});
 export const signInWithEmailAndPassword = async (auth, email, password) => {
   const account = [...accounts.values()].find(item => item.email === email);
   if (!account || account.password !== password) throw Object.assign(new Error('bad'), {code: 'auth/invalid-credential'});
+  const user = userFor(account, 'password');
+  publish(auth, user);
+  return {user};
+};
+export const createUserWithEmailAndPassword = async (auth, email, password) => {
+  if ([...accounts.values()].some(item => item.email === email)) throw Object.assign(new Error('taken'), {code: 'auth/email-already-in-use'});
+  const phone = '+919' + String(Date.now()).slice(-9);
+  const account = {uid: 'fake-' + phone.slice(3), phone, email, password, displayName: email.split('@')[0]};
+  accounts.set(phone, account);
   const user = userFor(account, 'password');
   publish(auth, user);
   return {user};

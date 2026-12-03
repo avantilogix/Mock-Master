@@ -30,6 +30,7 @@ import {currentReward, firebaseReferralReward, registerReferralRewardAdmin} from
 import {PHYSICAL_NO_STOCK_NOTE, PHYSICAL_PAID_NOTE, physicalQuantity, shippingAddress} from './physical-orders.js';
 import {activeDevice, checkDevice, firebaseDeviceStore, registerDeviceAdmin, registerDeviceSession} from './device-session.js';
 import {razorpayCheckoutFields, razorpayGateway, requireOrderAmount, requireRazorpay, requireValidSignature} from './razorpay.js';
+import {createEmailOtpStore, registerEmailOtpRoutes} from './email-otp.js';
 
 initializeApp();
 
@@ -199,6 +200,40 @@ function createApp() {
     next();
   });
   api.use(express.json({ limit: '1mb', inflate: false }));
+  const emailOtpStore = createEmailOtpStore();
+  registerEmailOtpRoutes(api, {
+    store: emailOtpStore,
+    dummyLogin: false,
+    smtpHost: process.env.SMTP_HOST,
+    smtpPort: process.env.SMTP_PORT,
+    smtpUsername: process.env.SMTP_USERNAME,
+    smtpPassword: process.env.SMTP_PASSWORD,
+    fromAddress: process.env.EMAIL_FROM_ADDRESS,
+    fromName: process.env.EMAIL_FROM_NAME,
+  });
+  api.post('/auth/password/reset', async (req, res) => {
+    let challenge;
+    try {
+      challenge = emailOtpStore.consume(req.body?.challengeId);
+    } catch (error) {
+      return res.status(error.status || 403).json({error: error.message});
+    }
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(username) || password.length < 8) {
+      return res.status(422).json({error: 'Enter a valid username and password.'});
+    }
+    const snapshot = await db.collection('students').where('username', '==', username).limit(1).get();
+    if (snapshot.empty) return res.status(404).json({error: 'Account not found.'});
+    const doc = snapshot.docs[0];
+    const student = value(doc);
+    if (challenge.purpose !== 'reset' || student.email !== email) {
+      return res.status(403).json({error: 'The OTP does not match this account.'});
+    }
+    await auth.updateUser(doc.id, {password});
+    res.json({changed: true});
+  });
   const raw = express.raw({ type: 'application/octet-stream', limit: '12mb', inflate: false });
   const limit = max => rateLimit({
     windowMs: 60_000,
@@ -240,13 +275,14 @@ function createApp() {
     } catch (error) {
       fail(401, 'Your sign-in expired or could not be verified.');
     }
-    const user = { uid: decoded.uid, phone: decoded.phone_number, provider: decoded.firebase?.sign_in_provider,
+    const user = { uid: decoded.uid, phone: decoded.phone_number || '', provider: decoded.firebase?.sign_in_provider,
       authTime: decoded.auth_time };
-    if (typeof user.uid !== 'string' || !user.uid || user.uid.length > 128 ||
-        typeof user.phone !== 'string' || !mobile.test(user.phone) || !['phone', 'password'].includes(user.provider)) {
-      fail(403, 'Use a verified Indian mobile number.');
+    if (typeof user.uid !== 'string' || !user.uid || user.uid.length > 128 || user.provider !== 'password') {
+      fail(403, 'Use a valid signed-in account.');
     }
-    await db.collection('students').doc(user.uid).set({ phone: user.phone }, { merge: true });
+    await db.collection('students').doc(user.uid).set(
+      user.phone ? {phone: user.phone} : {email: user.email || ''},
+      {merge: true});
     const student = value(await db.collection('students').doc(user.uid).get());
     // Disabled accounts may still delete themselves.
     if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) {
@@ -398,6 +434,8 @@ function createApp() {
       uid,
       name: student?.name || '',
       email: student?.email || '',
+      username: student?.username || '',
+      mobile: student?.mobile || '',
       phone,
       admin: isAdmin,
       examPreference: student?.examPreference || '',
@@ -412,9 +450,21 @@ function createApp() {
   api.put('/me', async (req, res) => {
     const ref = db.collection('students').doc(req.user.uid);
     const student = value(await ref.get()) || {};
+    const username = req.body?.username === undefined ? student.username || '' :
+      String(req.body.username).trim().toLowerCase();
+    const mobile = req.body?.mobile === undefined ? student.mobile || '' :
+      String(req.body.mobile).replace(/\D/g, '');
+    if (req.body?.username !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(username)) {
+      fail(422, 'Enter a valid username.');
+    }
+    if (req.body?.mobile !== undefined && !/^[6-9]\d{9}$/.test(mobile)) {
+      fail(422, 'Enter a valid mobile number.');
+    }
     const updates = {
       name: req.body?.name === undefined ? student.name || '' : text(req.body.name, 'Name', 100),
       ...(req.body?.email !== undefined ? {email: emailInput(req.body.email)} : {}),
+      ...(req.body?.username !== undefined ? {username: String(req.body.username).trim().toLowerCase()} : {}),
+      ...(req.body?.mobile !== undefined ? {mobile: String(req.body.mobile).replace(/\D/g, '')} : {}),
       examPreferences: req.body?.examPreferences === undefined ? examPreferences(
         student.examPreferences || (student.examPreference ? student.examPreference.split(',') : [])) :
         examPreferences(req.body.examPreferences),

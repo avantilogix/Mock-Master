@@ -1,5 +1,4 @@
 import {bindForm, button, el, field, heading, link, panel, status, say} from './ui.js?v=merge-resolved-v1';
-import {beginTemporaryPhoneSession} from './auth-persistence.js';
 import {requireLoginConnection} from './connection.js';
 import {api} from './services.js';
 import {authError} from './signin.js?v=otp-resend-v1';
@@ -130,7 +129,6 @@ export function showDeleteAccountPage(main, ctx, {firebase, authState, flow, sig
       const digits = phone.value.replace(/\D/g, '');
       if (!/^[6-9]\d{9}$/.test(digits)) throw new Error('Enter a 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
       try {
-        if (!auth.dummy) await beginTemporaryPhoneSession(sdk, auth);
         verifier ||= new sdk.RecaptchaVerifier(auth, captcha, {size: 'invisible'});
         const confirmation = await sdk.signInWithPhoneNumber(auth, `+91${digits}`, verifier);
         clearVerifier();

@@ -240,6 +240,8 @@ export function openDatabase(path) {
   if (!courseColumns.has('is_visible')) db.exec('ALTER TABLE courses ADD COLUMN is_visible INTEGER NOT NULL DEFAULT 1 CHECK(is_visible IN (0,1))');
   if (!testColumns.has('is_visible')) db.exec('ALTER TABLE tests ADD COLUMN is_visible INTEGER NOT NULL DEFAULT 1 CHECK(is_visible IN (0,1))');
   if (!studentColumns.has('email')) db.exec("ALTER TABLE students ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+  if (!studentColumns.has('username')) db.exec("ALTER TABLE students ADD COLUMN username TEXT NOT NULL DEFAULT ''");
+  if (!studentColumns.has('mobile')) db.exec("ALTER TABLE students ADD COLUMN mobile TEXT NOT NULL DEFAULT ''");
   const additions = [
     ['payment_status', "TEXT NOT NULL DEFAULT 'pending'"],
     ['transaction_ref', 'TEXT NOT NULL DEFAULT \'\''],

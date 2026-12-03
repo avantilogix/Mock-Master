@@ -29,16 +29,13 @@ export function createPaymentDialog() {
     el('div', {class: 'course-payment-dialog-header'},
       el('h2', {id: titleId}, 'Payment Options'), close), target);
   close.addEventListener('click', () => {
-    if (window.confirm) {
-      // The host payment module may set the active state before opening Checkout.
-      if (window.__missionPaymentInProgress && !window.confirm('Cancel this payment? The transaction will be cancelled and you will not be charged.')) return;
-    }
+    if (window.__missionPaymentInProgress) return;
     dialog.close();
   });
   dialog.addEventListener('cancel', event => {
     if (window.__missionPaymentInProgress) {
       event.preventDefault();
-      if (window.confirm('Cancel this payment? The transaction will be cancelled and you will not be charged.')) dialog.close();
+      return;
     }
   });
   return {dialog, target};

@@ -3,7 +3,6 @@ import {api, DEVICE_CONFLICT_EVENT, firebaseAuth, releaseDevice} from './service
 import {showSignIn} from './signin.js?v=otp-resend-v1';
 import {examPreferenceField, normalizeExamPreferences} from './exam-preferences.js';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
-import {changePasswordForPhoneUser} from './password-verification.js';
 import {deleteAccountSection, showDeleteAccountPage} from './delete-account.js';
 import {checkConnection, isConnected} from './connection.js';
 import {backLink, bindForm, button, el, field, heading, icon, iconAction, idPart, link, loadInto, panel, run, say, setBackHandler, status, textValue} from './ui.js?v=merge-resolved-v1';
@@ -94,7 +93,8 @@ function guardExamNavigation(guard) {
 }
 setBackHandler(fallback => {
   if (window.__missionPaymentInProgress) {
-    if (!window.confirm('Cancel this payment? The transaction will be cancelled and you will not be charged.')) return;
+    notice.textContent = 'Payment is in progress. Cancel or complete Checkout before leaving this page.';
+    return;
   }
   const editing = main.querySelector('.admin-editor-view[data-editing]');
   if (editing) {
@@ -109,7 +109,8 @@ function route(hash = location.hash) {
   const [page, ...encoded] = (path || 'home').split('/');
   try {
     const args = encoded.map(decodeURIComponent);
-    if (routes.get(page) === args.length && args.every(value => value && value !== '.' && value !== '..')) {
+    if (routes.get(page) === args.length &&
+        args.every(value => value && !['.', '..', 'null', 'undefined'].includes(value.toLowerCase()))) {
       return {page, args, query: new URLSearchParams(query)};
     }
   } catch { /* Invalid percent encoding. */ }
@@ -430,8 +431,9 @@ function showProfile(ctx, socialFooter) {
     const user = firebase.auth.currentUser;
     if (!user?.email) throw new Error('This account does not have a password credential.');
     try {
-      await changePasswordForPhoneUser(firebase.sdk, firebase.auth, firebase.passwordAuth, user,
-        currentPassword.value, newPassword.value);
+      const credential = firebase.sdk.EmailAuthProvider.credential(user.email, currentPassword.value);
+      await firebase.sdk.reauthenticateWithCredential(user, credential);
+      await firebase.sdk.updatePassword(user, newPassword.value);
       passwordDialog.close();
       say(accountFeedback, 'Password updated. Use your new password at the next sign-in.');
     } catch (error) {
@@ -647,7 +649,7 @@ function render(focus = false) {
       parsed.page === 'admin-publish-test' ? 'Back to Course Workspace' : 'Back';
     main.append(backLink(label, backTargets[parsed.page]));
   }
-  const needSignIn = () => main.append(...heading('Sign in to continue', 'This area is available after you sign in with your mobile number.'), signInLink());
+  const needSignIn = () => main.append(...heading('Sign in to continue', 'This area is available after you sign in with your username and password.'), signInLink());
   const [courseId, itemId] = parsed.args;
 
   switch (parsed.page) {
@@ -824,12 +826,22 @@ document.addEventListener('click', event => {
   examNavigationGuard();
 }, true);
 window.addEventListener('popstate', () => {
+  if (window.__missionPaymentInProgress) {
+    history.replaceState(history.state, '', activeHash || '#home');
+    notice.textContent = 'Payment is in progress. Cancel or complete Checkout before leaving this page.';
+    return;
+  }
   if (!examNavigationGuard) return;
   history.pushState({examGuard: true}, '', activeHash || '#home');
   examNavigationGuard();
 });
 window.addEventListener('hashchange', () => {
   if (location.hash !== activeHash) {
+    if (window.__missionPaymentInProgress) {
+      history.replaceState(history.state, '', activeHash || '#home');
+      notice.textContent = 'Payment is in progress. Cancel or complete Checkout before leaving this page.';
+      return;
+    }
     if (examNavigationGuard) {
       history.replaceState({examGuard: true}, '', activeHash || '#home');
       examNavigationGuard();

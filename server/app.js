@@ -26,6 +26,7 @@ import {PHYSICAL_NO_STOCK_NOTE, PHYSICAL_PAID_NOTE, physicalQuantity, shippingAd
 import {registerDeletionAdmin, registerPublicDeletionRoutes, registerSelfDeletion, sqliteAccountDeletion} from '../firebase-functions/account-deletion.js';
 import {currentReward, registerReferralRewardAdmin, sqliteReferralReward} from '../firebase-functions/referral-reward.js';
 import {activeDevice, checkDevice, registerDeviceAdmin, registerDeviceSession, sqliteDeviceStore} from '../firebase-functions/device-session.js';
+import {createEmailOtpStore, registerEmailOtpRoutes} from '../firebase-functions/email-otp.js';
 
 function text(value, label, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(422, `${label} is required (maximum ${max} characters).`);
@@ -157,7 +158,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
 
   const login = async (req, res, next) => {
     const [scheme, token, extra] = (req.get('Authorization') || '').split(' ');
-    if (scheme.toLowerCase() !== 'bearer' || !token || extra !== undefined) fail(401, 'Sign in with your mobile number.');
+    if (scheme.toLowerCase() !== 'bearer' || !token || extra !== undefined) fail(401, 'Sign in with your username and password.');
     let user;
     try {
       user = await verifyToken(token);
@@ -165,10 +166,10 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       if (error.status === 503) throw error;
       fail(401, 'Your sign-in expired or could not be verified.');
     }
-    if (typeof user?.uid !== 'string' || !user.uid || user.uid.length > 128 ||
-        typeof user.phone !== 'string' || !mobile.test(user.phone)) fail(403, 'Use a verified Indian mobile number.');
+    if (typeof user?.uid !== 'string' || !user.uid || user.uid.length > 128) fail(403, 'Use a valid account.');
+    const accountPhone = typeof user.phone === 'string' && mobile.test(user.phone) ? user.phone : '';
     run(`INSERT INTO students (uid, phone) VALUES (?, ?) ON CONFLICT (uid) DO UPDATE SET phone=excluded.phone
-      WHERE students.phone != excluded.phone`, user.uid, user.phone);
+      WHERE excluded.phone != '' AND students.phone != excluded.phone`, user.uid, accountPhone);
     const student = one('SELECT disabled FROM students WHERE uid=?', user.uid);
     // Disabled accounts may still delete themselves.
     if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) return res.status(403).json({
@@ -205,6 +206,28 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (!(allowAdmin && req.user.admin) && !owns(req.user.uid, id)) fail(403, 'Purchase this course to unlock it.');
   }
   api.use(express.json({ limit: '1mb', inflate: false }));
+  const emailOtpStore = createEmailOtpStore();
+  registerEmailOtpRoutes(api, {
+    store: emailOtpStore,
+    dummyLogin,
+    smtpHost: process.env.SMTP_HOST,
+    smtpPort: process.env.SMTP_PORT,
+    smtpUsername: process.env.SMTP_USERNAME,
+    smtpPassword: process.env.SMTP_PASSWORD,
+    fromAddress: process.env.EMAIL_FROM_ADDRESS,
+    fromName: process.env.EMAIL_FROM_NAME,
+  });
+  api.post('/auth/password/reset', (req, res) => {
+    try {
+      emailOtpStore.consume(req.body?.challengeId);
+    } catch (error) {
+      return res.status(error.status || 403).json({error: error.message});
+    }
+    if (!dummyLogin) {
+      return res.status(501).json({error: 'Password reset is not configured on this server.'});
+    }
+    res.json({changed: true});
+  });
   api.get('/config', (_req, res) => res.json({ firebase, personalTimetable: true,
     ...(dummyLogin ? { dummyLogin: true } : {}) }));
   api.get('/social', (_req, res) => {
@@ -311,22 +334,30 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   });
   api.get('/me', (req, res) => {
     const { uid, phone, admin } = req.user;
-    const { name, email, exam_preference: examPreference } = one('SELECT name, email, exam_preference FROM students WHERE uid=?', uid);
-    res.json({ uid, name, email, phone, admin, examPreference,
+    const { name, email, username, mobile, exam_preference: examPreference } =
+      one('SELECT name, email, username, mobile, exam_preference FROM students WHERE uid=?', uid);
+    res.json({ uid, name, email, username, mobile, phone: mobile || phone, admin, examPreference,
       examPreferences: examPreference ? examPreference.split(',').map(item => item.trim()).filter(Boolean) : [],
       purchases: all(`SELECT o.course FROM orders o JOIN courses c ON c.id=o.course
         WHERE o.uid=? AND o.payment_status='approved' AND o.payment IS NOT NULL AND TRIM(o.payment)!='' AND c.archived=0`, uid).map(p => p.course) });
   });
   api.put('/me', (req, res) => {
-    const current = one('SELECT name, email, exam_preference FROM students WHERE uid=?', req.user.uid);
+    const current = one('SELECT name, email, username, mobile, exam_preference FROM students WHERE uid=?', req.user.uid);
     const name = req.body?.name === undefined ? current.name : text(req.body.name, 'Name', 100);
     const selectedExams = req.body?.examPreferences === undefined ?
       (current.exam_preference ? current.exam_preference.split(',').map(item => item.trim()).filter(Boolean) : []) :
       examPreferences(req.body.examPreferences);
     const examPreference = selectedExams.join(',');
     const email = req.body?.email === undefined ? current.email : emailInput(req.body.email);
-    run('UPDATE students SET name=?, email=?, exam_preference=? WHERE uid=?', name, email, examPreference, req.user.uid);
-    res.json({name, email, examPreference, examPreferences: selectedExams});
+    const username = req.body?.username === undefined ? current.username :
+      (/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(String(req.body.username).trim()) ?
+        String(req.body.username).trim().toLowerCase() : fail(422, 'Enter a valid username.'));
+    const mobile = req.body?.mobile === undefined ? current.mobile :
+      (/^[6-9]\d{9}$/.test(String(req.body.mobile).replace(/\D/g, '')) ?
+        String(req.body.mobile).replace(/\D/g, '') : fail(422, 'Enter a valid mobile number.'));
+    run('UPDATE students SET name=?, email=?, username=?, mobile=?, exam_preference=? WHERE uid=?',
+      name, email, username, mobile, examPreference, req.user.uid);
+    res.json({name, email, username, mobile, examPreference, examPreferences: selectedExams});
   });
   api.get('/my-courses', (req, res) => res.json(all(`SELECT c.id, c.title, c.description, c.price,
     c.downloads_enabled AS downloadsEnabled, c.is_visible AS isVisible FROM courses c

@@ -1,6 +1,6 @@
 # Mission Selection
 
-Mission Selection is a B2C preparation app for mock tests and e-books. The responsive web app also runs on Android as an installed web app. One Node.js service serves both the UI and API; SQLite stores accounts, payment requests, and course content on a persistent disk. Firebase Authentication verifies Indian mobile OTPs and manages linked username/password credentials. Completed sign-ins persist on the device until sign-out or session invalidation. Students can optionally supply a profile email; it is not used for authentication or sent mail, so Mailtrap is not required.
+Mission Selection is a B2C preparation app for mock tests and e-books. The responsive web app also runs on Android as an installed web app. One Node.js service serves both the UI and API; SQLite stores accounts, payment requests, and course content on a persistent disk. Firebase Authentication manages username/password credentials. Email OTP is sent through Mailtrap SMTP for sign-up and password recovery. Completed sign-ins persist on the device until sign-out or session invalidation.
 
 ## Run locally
 
@@ -13,6 +13,8 @@ npm start
 ```
 
 Open `http://127.0.0.1:3000`. Sign-in and app access require the Firebase configuration below. `npm test` runs the Node integration tests; document tests skip when their OS tools are unavailable.
+
+Email OTP delivery uses Mailtrap SMTP. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM_ADDRESS`, and `EMAIL_FROM_NAME` in `.env` before starting the server. The dummy server uses OTP `123456` and does not send email.
 
 Local browser workflows use `npm run test:e2e`; to focus on the admin course Add/Edit flow, use `npm run test:e2e:admin-course`. Playwright runs the dummy app on `127.0.0.1:3011` with data under `data/playwright-admin-audit-tests`, separate from the local app on port 3010. The test runner reuses one browser worker and creates isolated contexts per test. For repeated focused runs, start the isolated server once in a PowerShell terminal and opt into reusing it in another:
 
@@ -89,23 +91,14 @@ Google Play requires an in-app way to delete an account and a public web URL. Th
 
 Update the Play Console **Data safety** form and privacy policy to match (data deletion supported, with the URL above).
 
-### Firebase phone sign-in
+### Firebase username/password sign-in
 
-1. Register a Web App in a Firebase project and enable **Phone** and **Email/Password** in Authentication. Configure the SMS region policy for India and add the actual web hostname to Firebase's authorized domains. Use a configured development HTTPS hostname and Firebase's fictional phone numbers to test without sending SMS.
+1. Register a Web App in a Firebase project and enable **Email/Password** in Authentication. Add the actual web hostname to Firebase's authorized domains.
 2. Set `FIREBASE_PROJECT_ID`, `FIREBASE_API_KEY`, and `FIREBASE_AUTH_DOMAIN` from the web app configuration. These are client configuration values; do not use a service account key.
-3. New accounts verify a phone by OTP once and then set a unique username and password. Returning users sign in with the username and password only (`signInWithEmailAndPassword` on the linked credential); the API accepts both `phone` and `password` Firebase sign-in tokens because they belong to the same verified phone account. A phone OTP is needed only to sign up or to reset a forgotten password (**Forgot Password?**, which needs a recent phone verification). The local dummy sign-in (`npm run start:dummy`) keeps the OTP-only screens. Only a completed sign-in is saved on the device; it is restored on reopening until the user signs out, clears app storage, or Firebase invalidates the session. Firebase Authentication manages the linked password credential, not SQLite or Firestore; the service does not store plaintext passwords. Optional profile emails are separate from these credentials. Profile password changes require the current password and use a separate, freshly authenticated Firebase session.
-4. Sign in with each authorized admin's verified Indian mobile number. Copy the user's Firebase **UID** into the comma-separated `ADMIN_UIDS` list and restart. Administrators can publish courses, tests, and books and view support messages. Do not assign admin access by entering a phone number into `ADMIN_UIDS`.
+3. New accounts complete email OTP verification, then create a username and password. Returning users sign in with username and password only. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `EMAIL_FROM_ADDRESS`, and `EMAIL_FROM_NAME` for Mailtrap SMTP. The local dummy sign-in is for Playwright/local testing and does not send email.
+4. Copy each authorized administrator's Firebase **UID** into `ADMIN_UIDS`. Administrators can publish courses, tests, and books and view support messages.
 
-For Firebase Hosting, the API function uses `PUBLIC_PROJECT_ID`, `PUBLIC_API_KEY`, and `PUBLIC_AUTH_DOMAIN` in the ignored `firebase-functions/.env.<project-id>` file, not the root `FIREBASE_*` settings. Obtain these public client values from the registered Firebase Web App; empty values prevent the sign-in form from loading. Add verified admin mobile numbers in international format to the comma-separated `ADMIN_PHONES` setting, preserving existing entries. Deploy the API and Hosting together after changing these settings.
-
-If the browser reports `accounts:sendVerificationCode` with HTTP 400, inspect the JSON response in DevTools and the visible Mission Selection error:
-
-- Enable **Authentication → Sign-in method → Phone**.
-- Add `127.0.0.1`, `localhost`, and every deployed hostname under **Authentication → Settings → Authorized domains**.
-- Under **Authentication → Settings → SMS region policy**, allow India for the target environment.
-- Keep the Firebase web API key unrestricted by Google Cloud referrer rules, or explicitly allow the deployed HTTPS origin and localhost addresses.
-- Real-number SMS requires the applicable Firebase Phone Auth quota/billing. Test with a configured fictional number during development.
-- A console warning about falling back from reCAPTCHA Enterprise to reCAPTCHA v2 is not itself the failure.
+For Firebase Hosting, the API function uses `PUBLIC_PROJECT_ID`, `PUBLIC_API_KEY`, and `PUBLIC_AUTH_DOMAIN` in the ignored `firebase-functions/.env.<project-id>` file, not the root `FIREBASE_*` settings. Obtain these public client values from the registered Firebase Web App; empty values prevent the sign-in form from loading. Add authorized administrator UIDs to `ADMIN_UIDS`.
 
 ### Payments (Razorpay only)
 

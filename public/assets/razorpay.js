@@ -102,8 +102,19 @@ export async function payWithRazorpay({ctx, courseId, ebookId, couponCode, useCr
   const verifyPath = ebookId ? '/ebooks/razorpay-verify' : '/verify-payment';
   const order = await api(createPath, {ctx, auth: true, method: 'POST',
     json: ebookId ? {expectedAmount} : {courseId, couponCode, useCredits, expectedAmount}});
+  if (!order || typeof order !== 'object') throw new Error('Payment could not be started. Please try again.');
+  const orderId = typeof order.order_id === 'string' ? order.order_id.trim() : '';
+  const keyId = typeof order.key_id === 'string' ? order.key_id.trim() : '';
+  const currency = typeof order.currency === 'string' ? order.currency : 'INR';
+  const amount = Number(order.amount);
+  const description = typeof order.description === 'string' && order.description.trim() ?
+    order.description.trim() : (ebookId ? 'E-book purchase' : 'Course purchase');
+  if (!orderId || !keyId || !Number.isFinite(amount) || amount < 100) {
+    throw new Error('Payment could not be started because the order details were incomplete.');
+  }
+  const checkoutOrder = {...order, order_id: orderId, key_id: keyId, currency, amount, description};
   try {
-    activePayment = {orderId: order.order_id, ebookId: ebookId || null, courseId: courseId || null};
+    activePayment = {orderId, ebookId: ebookId || null, courseId: courseId || null};
     window.__missionPaymentInProgress = true;
     paymentUnloadGuard = event => {
       event.preventDefault();
@@ -113,18 +124,18 @@ export async function payWithRazorpay({ctx, courseId, ebookId, couponCode, useCr
     let payment;
     if (window.MissionSelectionPayments) {
       onOpen();
-      payment = await openNativeCheckout(order);
+      payment = await openNativeCheckout(checkoutOrder);
     } else {
       await loadCheckout();
       onOpen();
-      payment = await openWebCheckout(order, {onFailed});
+      payment = await openWebCheckout(checkoutOrder, {onFailed});
     }
     return await api(verifyPath, {ctx, auth: true, method: 'POST', json: payment});
   } catch (error) {
     if (error.code === 'payment-cancelled') {
       try {
         await api('/cancel-payment', {ctx, auth: true, method: 'POST',
-          json: {orderId: order.order_id, ebookId: ebookId || null, courseId: courseId || null}});
+          json: {orderId, ebookId: ebookId || null, courseId: courseId || null}});
       } catch { /* A cancelled order is harmless even if cleanup briefly fails. */ }
       throw error;
     }
