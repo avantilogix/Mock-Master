@@ -43,7 +43,42 @@ export const backLink = (text, href, className = 'page-back') => {
   });
   return control;
 };
-export const button = (text, className, type = 'button') => el('button', {class: className, type}, text);
+function buttonIconName(text) {
+  const label = String(text || '').trim().toLowerCase();
+  if (/^(add|create|new)\b/.test(label)) return 'plus';
+  if (/^(edit|rename|update|change)\b/.test(label)) return 'edit';
+  if (/^(delete|remove)\b/.test(label)) return 'trash';
+  if (/^(download|export)\b/.test(label)) return 'download';
+  if (/^(upload|import)\b/.test(label)) return 'upload';
+  if (/^save\b/.test(label)) return 'save';
+  if (/^(buy|purchase|pay|complete purchase)\b/.test(label)) return 'wallet';
+  if (/^unlock\b/.test(label)) return 'lock';
+  if (/^view\b/.test(label)) return 'eye';
+  if (/^(enroll|register)\b/.test(label)) return 'courses';
+  if (/^(disable|suspend)\b/.test(label)) return 'account-disable';
+  if (/^(enable|reactivate)\b/.test(label)) return 'account-reactivate';
+  if (/^(sign out|log out)\b/.test(label)) return 'logout';
+  if (/^(retry|refresh|resend|try again|reset)\b/.test(label)) return 'refresh';
+  if (/^(back|previous|return)\b/.test(label)) return 'back';
+  if (/^(cancel|close)\b/.test(label)) return 'close';
+  if (/^share\b/.test(label)) return 'share';
+  if (/^(play|watch)\b/.test(label)) return 'play';
+  if (/^search\b/.test(label)) return 'search';
+  if (/^(verify|approve|confirm)\b/.test(label)) return 'check';
+  if (/^send\b/.test(label)) return 'send';
+  if (/^(submit|continue|start|next)\b/.test(label)) return 'arrow-right';
+  return '';
+}
+export function setButtonLabel(control, text) {
+  const label = String(text || '');
+  const iconName = buttonIconName(label);
+  control.replaceChildren(...(iconName ? [icon(iconName, 'button-icon'), label] : [label]));
+}
+export const button = (text, className, type = 'button') => {
+  const control = el('button', {class: className, type});
+  setButtonLabel(control, text);
+  return control;
+};
 export function expandableSummary(ctx, label, ...children) {
   const content = el('div', {class: 'tile-summary', id: `tile-summary-${crypto.randomUUID()}`}, children);
   const toggle = button('Read more', 'text-button tile-expand-toggle');
@@ -83,7 +118,7 @@ export function icon(name, className) {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
   const use = document.createElementNS(namespace, 'use');
-  use.setAttribute('href', `/assets/icons.svg?v=send-message-field-v1#${name}`);
+  use.setAttribute('href', `/assets/icons.svg?v=global-ui-icons-v2#${name}`);
   svg.append(use);
   return svg;
 }

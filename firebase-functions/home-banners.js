@@ -52,7 +52,7 @@ export function homeBanners(api, {media, read, update, processDocument}) {
           const image = {id, title: title.trim()};
           await update(images => {
             if (images.some(item => item.id === id)) fail(409, 'This banner is already in the gallery.');
-            return [...images, image];
+            return [image, ...images];
           });
           res.status(201).json(view(image));
         });

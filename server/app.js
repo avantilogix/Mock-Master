@@ -571,7 +571,57 @@ export function createApp({ db, verifyToken, manualPayment = {}, razorpay = null
     const order = one(`SELECT id, amount, payment_status AS status, transaction_ref AS reference,
       payment_note AS note, review_note AS reviewNote, submitted_at AS submittedAt
       FROM ebook_orders WHERE uid=? AND ebook=?`, req.user.uid, book.id);
-    res.json({ amount: book.price, payment: { ...runtimePayment(), qr: '/api/payment-qr' }, order });
+    res.json({ amount: book.price, onlinePayment: Boolean(razorpay),
+      payment: { ...runtimePayment(), qr: '/api/payment-qr' }, order });
+  });
+  api.post('/ebooks/:id/razorpay-order', paymentLimit, async (req, res) => {
+    const gateway = requireRazorpay(razorpay);
+    const book = one('SELECT id, title, price FROM ebooks WHERE id=? AND archived=0', req.params.id);
+    if (!book) fail(404, 'E-book not found.');
+    const existing = one('SELECT payment_status FROM ebook_orders WHERE uid=? AND ebook=?', req.user.uid, book.id);
+    if (existing?.payment_status === 'approved') fail(409, 'You already own this e-book.');
+    if (existing?.payment_status === 'pending') fail(409, 'A payment request is already waiting for admin review.');
+    checkQuotedAmount(req.body?.expectedAmount, book.price);
+    requireOrderAmount(book.price);
+    const order = await gateway.createOrder({amount: book.price, notes: {uid: req.user.uid, ebook: book.id}});
+    transaction(() => {
+      const current = one('SELECT price FROM ebooks WHERE id=? AND archived=0', book.id);
+      if (!current) fail(404, 'E-book not found.');
+      checkQuotedAmount(book.price, current.price);
+      const latest = one('SELECT payment_status FROM ebook_orders WHERE uid=? AND ebook=?', req.user.uid, book.id);
+      if (latest?.payment_status === 'approved') fail(409, 'You already own this e-book.');
+      if (latest?.payment_status === 'pending') fail(409, 'A payment request is already waiting for admin review.');
+      run('INSERT INTO razorpay_ebook_orders (id, uid, ebook, amount, created_at) VALUES (?, ?, ?, ?, ?)',
+        order.id, req.user.uid, book.id, book.price, new Date().toISOString());
+    });
+    res.status(201).json({order_id: order.id, amount: order.amount, currency: order.currency,
+      key_id: gateway.keyId, description: book.title});
+  });
+  api.post('/ebooks/razorpay-verify', paymentLimit, (req, res) => {
+    const gateway = requireRazorpay(razorpay);
+    const fields = razorpayCheckoutFields(req.body);
+    requireValidSignature(gateway, fields);
+    transaction(() => {
+      const pending = one('SELECT * FROM razorpay_ebook_orders WHERE id=? AND uid=?', fields.orderId, req.user.uid);
+      if (!pending) fail(404, 'Payment order not found.');
+      if (pending.status === 'paid') {
+        if (pending.payment_id !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
+        return;
+      }
+      const existing = one('SELECT id, payment_status FROM ebook_orders WHERE uid=? AND ebook=?', req.user.uid, pending.ebook);
+      const now = new Date().toISOString();
+      if (existing?.payment_status !== 'approved') {
+        run(`INSERT INTO ebook_orders (id, uid, ebook, amount, transaction_ref, payment_note, payment, payment_status,
+          submitted_at, reviewed_at, reviewed_by) VALUES (?, ?, ?, ?, ?, 'Razorpay', ?, 'approved', ?, ?, 'razorpay')
+          ON CONFLICT(uid, ebook) DO UPDATE SET amount=excluded.amount, transaction_ref=excluded.transaction_ref,
+          payment_note='Razorpay', payment=excluded.payment, payment_status='approved', review_note='',
+          submitted_at=excluded.submitted_at, reviewed_at=excluded.reviewed_at, reviewed_by='razorpay'`,
+        existing?.id || randomUUID(), req.user.uid, pending.ebook, pending.amount, fields.paymentId,
+        `razorpay:${fields.paymentId}`, now, now);
+      }
+      run("UPDATE razorpay_ebook_orders SET status='paid', payment_id=? WHERE id=?", fields.paymentId, pending.id);
+    });
+    res.json({success: true, status: 'approved'});
   });
   api.post('/ebooks/:id/payment', paymentLimit, (req, res) => {
     const book = one('SELECT id, title, price FROM ebooks WHERE id=? AND archived=0', req.params.id);
@@ -1508,7 +1558,8 @@ export function createApp({ db, verifyToken, manualPayment = {}, razorpay = null
   api.delete('/admin/ebooks/:id', (req, res) => {
     const book = one('SELECT 1 FROM ebooks WHERE id=?', req.params.id);
     if (!book) fail(404, 'E-book not found.');
-    if (one('SELECT 1 FROM ebook_orders WHERE ebook=?', req.params.id)) {
+    if (one('SELECT 1 FROM ebook_orders WHERE ebook=?', req.params.id) ||
+        one('SELECT 1 FROM razorpay_ebook_orders WHERE ebook=?', req.params.id)) {
       run('UPDATE ebooks SET archived=1 WHERE id=?', req.params.id);
       return res.json({ deleted: false, archived: true });
     }

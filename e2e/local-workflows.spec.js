@@ -115,6 +115,34 @@ test('startup authentication failure dismisses the logo and allows sign-in initi
   await expect(page.getByText('Phone sign-in could not load.', {exact: true})).toHaveCount(0);
 });
 
+test('OTP resend and phone-number change are separate actions', async ({page}) => {
+  await page.goto('/#signin', {waitUntil: 'domcontentloaded'});
+  await page.getByLabel('Mobile Number').fill('98765 43210');
+  await page.getByRole('checkbox', {name: 'CCE'}).check();
+  const sendOtp = page.getByRole('button', {name: 'Send OTP', exact: true});
+  await expect(sendOtp.locator('.button-icon')).toHaveCount(1);
+  await sendOtp.click();
+
+  const changeNumber = page.getByRole('button', {name: 'Change Number', exact: true});
+  const resendOtp = page.getByRole('button', {name: 'Resend OTP', exact: true});
+  await expect(changeNumber).toBeVisible();
+  await expect(changeNumber.locator('.button-icon')).toHaveCount(1);
+  await expect(resendOtp.locator('.button-icon')).toHaveCount(1);
+  await changeNumber.click();
+  await expect(page.getByLabel('Mobile Number')).toBeVisible();
+  await page.getByRole('button', {name: 'Send OTP'}).click();
+
+  await page.getByRole('button', {name: 'Resend OTP', exact: true}).click();
+  await expect(page.locator('#auth-form .status')).toContainText('A new code has been sent.');
+  await page.getByLabel('6-Digit OTP').fill('123456');
+  await page.getByRole('button', {name: 'Verify and Sign In'}).click();
+  await expect(page).not.toHaveURL(/#signin/);
+  await page.goto('/#profile');
+  for (const label of ['Sign Out', 'Disable My Account']) {
+    await expect(page.getByRole('button', {name: label, exact: true}).locator('.button-icon')).toHaveCount(1);
+  }
+});
+
 for (const [role, phone] of [['student', '98765 43210'], ['admin', '99999 99999']]) {
   test(`cold mobile Home startup stays within 1500 ms for ${role}`, async ({page, context}) => {
     await page.setViewportSize({width: 390, height: 844});
@@ -616,7 +644,18 @@ test('free material cards stay compact and reader back opens its parent', async 
   const readMore = long.getByRole('button', {name: `Read more about ${longTitle}`});
   await expect(readMore).toBeVisible();
   const bounds = await long.boundingBox();
-  for (const control of [readMore, long.getByRole('link', {name: 'View PDF'}), long.getByRole('button', {name: 'Download'})]) {
+  const viewPdf = long.getByRole('link', {name: 'View PDF'});
+  await expect(viewPdf).toBeVisible();
+  await expect(viewPdf).toHaveAttribute('href', '#free-material/long');
+  await expect(viewPdf.locator('svg')).toBeVisible();
+  const viewBounds = await viewPdf.boundingBox();
+  const cardBounds = await long.boundingBox();
+  expect(viewBounds.x + viewBounds.width).toBeLessThanOrEqual(cardBounds.x + cardBounds.width);
+  expect(viewBounds.x + viewBounds.width).toBeGreaterThan(cardBounds.x + cardBounds.width - 56);
+  expect(viewBounds.y).toBeLessThan(cardBounds.y + 20);
+  const titleBounds = await long.locator('.tile-expandable').boundingBox();
+  expect(viewBounds.y + viewBounds.height).toBeLessThan(titleBounds.y + titleBounds.height);
+  for (const control of [readMore, viewPdf, long.getByRole('button', {name: 'Download'})]) {
     const box = await control.boundingBox();
     expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height);
   }
@@ -1276,7 +1315,7 @@ test('free study material can be published, viewed, updated and deleted', async 
   expect((await request.get(`/api/free-materials/${item.id}`, {headers: student})).status()).toBe(404);
 });
 
-test('free material folders support the complete admin and student hierarchy workflow', async ({page, request, browser}) => {
+test('free material folders support the complete admin and student hierarchy workflow', async ({page, request, browser, baseURL}) => {
   test.setTimeout(120_000);
   page.setDefaultTimeout(10_000);
   const suffix = Date.now();
@@ -1305,12 +1344,14 @@ test('free material folders support the complete admin and student hierarchy wor
     });
   };
   monitor(page);
-  const studentContext = await browser.newContext({baseURL: 'http://127.0.0.1:3011'});
+  const studentContext = await browser.newContext({baseURL});
   const learner = await studentContext.newPage();
   monitor(learner);
   const openFolder = (target, name) => target.getByRole('button', {name: new RegExp(`^Open folder ${name},`)}).click();
-  const root = target => target.getByRole('navigation', {name: 'Folder path'})
-    .getByRole('button', {name: 'Free Study Material', exact: true}).click();
+  const folderBack = target => target.locator('.course-folder-browser > .course-folder-header > .course-folder-back');
+  const root = async target => {
+    while (await folderBack(target).count()) await folderBack(target).click();
+  };
   const card = (target, title) => target.locator('article').filter({hasText: title});
   const createFolder = async name => {
     await page.getByLabel('New Folder Name').fill(name);
@@ -1341,6 +1382,7 @@ test('free material folders support the complete admin and student hierarchy wor
     await signIn(page, '99999 99999');
     await page.goto('/#admin');
     await page.getByRole('button', {name: /^Free Study Material Publish/}).click();
+    await expect(page.getByRole('navigation', {name: 'Folder path'})).toHaveCount(0);
     await upload(rootTitle, true);
     await createFolder(science);
     await createFolder(emptyFolder);
@@ -1356,8 +1398,60 @@ test('free material folders support the complete admin and student hierarchy wor
     for (const width of [1280, 768, 390, 320]) {
       await page.setViewportSize({width, height: 900});
       await expect(page.getByRole('button', {name: 'Create Folder', exact: true})).toBeVisible();
+      const toolbar = page.locator('.free-material-folder-toolbar');
+      const folderControls = await toolbar.evaluate(element => {
+        const bounds = node => node.getBoundingClientRect();
+        const panel = bounds(element.closest('.panel'));
+        const create = bounds(element.querySelector('button[type="submit"]'));
+        const edit = bounds(element.querySelector('[aria-label="Edit Folder"]'));
+        const remove = bounds(element.querySelector('[aria-label="Delete Folder"]'));
+        return {sameRow: Math.abs(create.top - edit.top) <= 1 && Math.abs(edit.top - remove.top) <= 1,
+          ordered: create.right <= edit.left && edit.right <= remove.left,
+          inside: create.left >= panel.left && remove.right <= panel.right};
+      });
+      expect(folderControls).toEqual({sameRow: true, ordered: true, inside: true});
+      const headingAlignment = await page.locator('.course-folder-header-with-back').evaluate(header => {
+        const back = header.querySelector('.course-folder-back').getBoundingClientRect();
+        const heading = header.querySelector('.course-folder-heading').getBoundingClientRect();
+        return {offset: Math.abs((back.top + back.bottom - heading.top - heading.bottom) / 2),
+          ordered: back.right <= heading.left};
+      });
+      expect(headingAlignment.offset).toBeLessThanOrEqual(1);
+      expect(headingAlignment.ordered).toBe(true);
+      const item = card(page, animal);
+      const editButton = item.getByRole('button', {name: 'Edit', exact: true});
+      await expect(editButton).toHaveText('');
+      await expect(editButton.locator('svg use')).toHaveAttribute('href', /#edit$/);
+      const alignment = await item.evaluate(row => {
+        const bounds = node => node.getBoundingClientRect();
+        const cardBounds = bounds(row);
+        const title = bounds(row.querySelector('h3'));
+        const description = bounds(row.querySelector('p.muted'));
+        const edit = bounds(row.querySelector('[aria-label="Edit"]'));
+        const remove = bounds(row.querySelector('[aria-label="Delete"]'));
+        const padding = parseFloat(getComputedStyle(row).paddingTop);
+        return {leftPadding: title.left - cardBounds.left, topPadding: title.top - cardBounds.top,
+          buttonOffset: Math.abs(edit.top - remove.top), buttonWidthDifference: Math.abs(edit.width - remove.width),
+          buttonsToRight: title.right <= edit.left && remove.right <= cardBounds.right,
+          extraHeight: cardBounds.height - 2 * padding - Math.max(title.height + description.height + 3.2, edit.height)};
+      });
+      expect(alignment.leftPadding).toBeGreaterThanOrEqual(12);
+      expect(alignment.topPadding).toBeGreaterThanOrEqual(12);
+      expect(alignment.buttonOffset).toBeLessThanOrEqual(1);
+      expect(alignment.buttonWidthDifference).toBeLessThanOrEqual(1);
+      expect(alignment.buttonsToRight).toBe(true);
+      expect(alignment.extraHeight).toBeLessThanOrEqual(3);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
+    await page.getByRole('button', {name: 'Delete Folder', exact: true}).click();
+    const prompt = page.getByRole('alert');
+    await expect(prompt).toContainText('all its subfolders and PDFs');
+    expect(await prompt.evaluate(element => {
+      const alert = element.getBoundingClientRect();
+      const panel = element.closest('.panel').getBoundingClientRect();
+      return alert.left >= panel.left && alert.right <= panel.right;
+    })).toBe(true);
+    await prompt.getByRole('button', {name: 'Cancel', exact: true}).click();
     await page.reload();
     await page.getByRole('button', {name: /^Free Study Material Publish/}).click();
     await expect(page.getByRole('button', {name: new RegExp(`^Open folder ${science},`)})).toBeVisible();
@@ -1385,9 +1479,9 @@ test('free material folders support the complete admin and student hierarchy wor
     await expect(learner).toHaveURL(new RegExp(`#free-materials\\?folder=${leafId}$`));
     await learner.reload();
     await expect(card(learner, animal)).toBeVisible();
-    const breadcrumbs = learner.getByRole('navigation', {name: 'Folder path'});
-    await expect(breadcrumbs.getByRole('link', {name: 'Home', exact: true})).toBeVisible();
-    for (const name of [science, chapter, biology]) await expect(breadcrumbs.getByRole('button', {name, exact: true})).toBeVisible();
+    await expect(learner.getByRole('navigation', {name: 'Folder path'})).toHaveCount(0);
+    await expect(learner.locator('.course-folder-heading')).toHaveText(biology);
+    await expect(folderBack(learner)).toBeVisible();
     for (const width of [1280, 768, 390, 320]) {
       await learner.setViewportSize({width, height: 900});
       await expect(card(learner, animal).getByRole('button', {name: 'Download'})).toBeVisible();
@@ -1400,7 +1494,8 @@ test('free material folders support the complete admin and student hierarchy wor
     await expect(learner.getByRole('button', {name: 'Download', exact: true})).toHaveCount(0);
     await learner.locator('.site-header').getByRole('button', {name: 'Back to Free study material'}).click();
     await expect(learner).toHaveURL(new RegExp(`#free-materials\\?folder=${leafId}$`));
-    await breadcrumbs.getByRole('button', {name: science, exact: true}).click();
+    await folderBack(learner).click();
+    await folderBack(learner).click();
     await expect(learner.getByRole('button', {name: new RegExp(`^Open folder ${chapter},`)})).toBeVisible();
     await expect(card(learner, animal)).toHaveCount(0);
     await openFolder(learner, chapter);
@@ -1425,13 +1520,21 @@ test('free material folders support the complete admin and student hierarchy wor
     await expect(card(page, animal)).toContainText('Downloads on');
     await learner.reload();
     expect(await downloadedBytes(card(learner, animal))).toEqual(await (await request.get(`/api/free-materials/${animalId}/pages/1`, {headers: student})).body());
-    await page.getByRole('button', {name: 'Edit Folder', exact: true}).click();
+    const editFolder = page.getByRole('button', {name: 'Edit Folder', exact: true});
+    await expect(editFolder).toHaveText('');
+    await expect(editFolder.locator('svg use')).toHaveAttribute('href', /#edit$/);
+    await editFolder.click();
     await page.getByLabel('Folder Name', {exact: true}).fill(renamed);
     await page.getByRole('button', {name: 'Save Folder', exact: true}).click();
-    await expect(page.getByRole('navigation', {name: 'Folder path'}).getByRole('button', {name: renamed, exact: true})).toBeVisible();
+    await expect(page.locator('.course-folder-heading')).toHaveText(renamed);
     await learner.reload();
-    await expect(breadcrumbs.getByRole('button', {name: renamed, exact: true})).toBeVisible();
+    await expect(learner.locator('.course-folder-heading')).toHaveText(renamed);
     await card(page, plants).getByRole('button', {name: 'Delete', exact: true}).click();
+    expect(await card(page, plants).getByRole('alert').evaluate(element => {
+      const prompt = element.getBoundingClientRect();
+      const container = element.closest('.manage-item').getBoundingClientRect();
+      return prompt.left >= container.left && prompt.right <= container.right;
+    })).toBe(true);
     await card(page, plants).getByRole('button', {name: 'Yes, Delete'}).click();
     await expect(card(page, plants)).toHaveCount(0);
     await learner.reload();
@@ -1478,6 +1581,32 @@ test('mobile page and admin back buttons return to the correct level', async ({p
   await page.goto('/#admin');
   const area = page.getByRole('button', {name: /Free Study Material/});
   await expect(page.locator('.admin-analytics')).toBeVisible();
+  await expect(page.locator('.admin-stat-icon').first()).toHaveCSS('color', 'rgb(255, 255, 255)');
+  for (const width of [320, 1024]) {
+    await page.setViewportSize({width, height: 740});
+    const alignment = await page.locator('.admin-area-card').evaluateAll(cards => cards.map(card => {
+      const bounds = node => node.getBoundingClientRect();
+      const container = bounds(card);
+      const title = bounds(card.querySelector('strong'));
+      const description = bounds(card.querySelector('small'));
+      const icon = bounds(card.querySelector('.admin-area-icon'));
+      const arrow = bounds(card.querySelector('.admin-area-arrow'));
+      return {
+        textGap: description.top - title.bottom,
+        iconOffset: Math.abs((icon.top + icon.bottom - container.top - container.bottom) / 2),
+        arrowOffset: Math.abs((arrow.top + arrow.bottom - container.top - container.bottom) / 2),
+        fits: title.right <= arrow.left && description.right <= arrow.left,
+      };
+    }));
+    for (const card of alignment) {
+      expect(card.textGap).toBeLessThanOrEqual(4);
+      expect(card.iconOffset).toBeLessThanOrEqual(1);
+      expect(card.arrowOffset).toBeLessThanOrEqual(1);
+      expect(card.fits).toBe(true);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  }
+  await page.setViewportSize({width: 320, height: 740});
   await area.hover();
   await expect(area.locator('small')).toHaveCSS('color', 'rgb(255, 255, 255)');
   await area.click();
@@ -1609,10 +1738,99 @@ test('ebook details keep the page heading and back button after loading', async 
   await page.getByRole('link', {name: 'View Payment Status'}).click();
   await expect(page.locator('.site-header').getByRole('heading', {name: 'Example e-book'})).toBeVisible();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('Payment Under Review')).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('Pay online with Razorpay')).toHaveCount(0);
   await page.getByRole('button', {name: 'Close payment options'}).click();
   await page.locator('.site-header').getByRole('button', {name: 'Back'}).click();
   await expect(page).toHaveURL(/#book-store$/);
   await expect(page.getByRole('link', {name: 'View Payment Status'})).toBeVisible();
+});
+
+test('mobile e-book checkout offers Razorpay and unlocks after verification', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await page.addInitScript(() => {
+    window.Razorpay = class {
+      constructor(options) { this.options = options; }
+      on() {}
+      open() {
+        window.cancelEbookPayment = () => this.options.modal.ondismiss();
+        window.completeEbookPayment = () => this.options.handler({
+          razorpay_order_id: 'order_ebook', razorpay_payment_id: 'pay_ebook', razorpay_signature: 'signature',
+        });
+      }
+    };
+  });
+  await signIn(page);
+  let purchased = false;
+  await page.route('**/api/ebooks', route => route.fulfill({json: [
+    {id: 'ebook-example', title: 'Example e-book', description: 'Study notes', price: 10000, pages: 0},
+  ]}));
+  await page.route('**/api/ebook-orders', route => route.fulfill({json: purchased ?
+    [{ebook: 'ebook-example', status: 'approved'}] : []}));
+  await page.route('**/api/ebooks/ebook-example/payment', route => route.fulfill({json: {
+    amount: 10000, onlinePayment: true, payment: {configured: false}, order: null,
+  }}));
+  await page.route('**/api/ebooks/ebook-example/razorpay-order', route => {
+    expect(route.request().postDataJSON()).toEqual({expectedAmount: 10000});
+    return route.fulfill({json: {
+      order_id: 'order_ebook', amount: 10000, currency: 'INR', key_id: 'test_key', description: 'Example e-book',
+    }});
+  });
+  await page.route('**/api/ebooks/razorpay-verify', route => {
+    expect(route.request().postDataJSON().razorpay_payment_id).toBe('pay_ebook');
+    purchased = true;
+    return route.fulfill({json: {success: true, status: 'approved'}});
+  });
+  await page.goto('/#ebook/ebook-example');
+  const dialog = page.getByRole('dialog');
+  const pay = dialog.getByRole('button', {name: /Pay .* online/i});
+  await expect(pay).toBeVisible();
+  const bounds = await pay.boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+  await pay.click();
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => window.cancelEbookPayment());
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Payment cancelled');
+  await pay.click();
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => window.completeEbookPayment());
+  await expect(page.locator('.pdf-reader')).toBeVisible();
+});
+
+test('e-book checkout retains manual payment and explains when Razorpay is unavailable', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await signIn(page);
+  let onlinePayment = true;
+  await page.route('**/api/ebooks', route => route.fulfill({json: [
+    {id: 'ebook-example', title: 'Example e-book', price: 10000, pages: 1},
+  ]}));
+  await page.route('**/api/ebook-orders', route => route.fulfill({json: []}));
+  await page.route('**/api/ebooks/ebook-example/payment', route => route.fulfill({json: {
+    amount: 10000, onlinePayment, order: null,
+    payment: {configured: true, method: 'upi', upiId: 'test@upi', payeeName: 'Test', qr: '/api/payment-qr'},
+  }}));
+  await page.goto('/#ebook/ebook-example');
+  let dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('button', {name: /Pay .* online/i})).toBeVisible();
+  await expect(dialog.getByLabel('UPI Transaction Reference')).toBeVisible();
+  onlinePayment = false;
+  await page.reload();
+  dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Online payment is not available right now.')).toBeVisible();
+  await expect(dialog.getByLabel('UPI Transaction Reference')).toBeVisible();
+});
+
+test('Home and admin hide only the removed shortcuts', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await signIn(page, '99999 99999');
+  await page.goto('/#home');
+  await expect(page.locator('a[href="#materials"]')).toHaveCount(0);
+  await expect(page.locator('a[href="#free-materials"]')).toBeVisible();
+  await page.goto('/#admin');
+  await expect(page.getByRole('button', {name: /Payment Settings/})).toHaveCount(0);
+  await expect(page.getByRole('button', {name: /Course Payments/})).toBeVisible();
 });
 
 test('free tests reuse manual and imported questions and respect publication', async ({page, request}) => {
@@ -2504,7 +2722,10 @@ test('admin can create, edit and delete course content folders locally', async (
     has: page.locator(':scope > details > summary > strong', {hasText: name}),
   });
   let target = folder(initialName);
-  await target.getByRole('button', {name: 'Edit Folder'}).first().click();
+  const folderEdit = target.getByRole('button', {name: 'Edit Folder'}).first();
+  await expect(folderEdit).toHaveText('');
+  await expect(folderEdit.locator('svg use')).toHaveAttribute('href', /#edit$/);
+  await folderEdit.click();
   const edit = page.locator('.admin-edit-screen > .folder-edit-form');
   await expect(page.locator('.course-workspace')).toBeHidden();
   const fields = form => form.locator('input, select').evaluateAll(nodes =>

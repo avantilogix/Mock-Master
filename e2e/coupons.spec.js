@@ -22,7 +22,10 @@ test('admin creates, edits and deactivates an IST coupon on mobile', async ({pag
   await expect(card).toContainText('0 / 3 students');
   await expect(card.locator('.coupon-state')).toHaveText('Active');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await card.getByRole('button', {name: 'Edit Coupon'}).click();
+  const edit = card.getByRole('button', {name: 'Edit Coupon'});
+  await expect(edit).toHaveText('');
+  await expect(edit.locator('svg use')).toHaveAttribute('href', /#edit$/);
+  await edit.click();
   await expect(card).toBeHidden();
   await expect(page.getByRole('button', {name: 'Create Coupon', exact: true})).toBeHidden();
   await page.getByLabel('Maximum users').fill('99');

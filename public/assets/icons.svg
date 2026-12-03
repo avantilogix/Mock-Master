@@ -49,4 +49,9 @@
   <symbol id="payment-settings" viewBox="0 0 24 24"><rect x="2" y="4" width="16" height="13" rx="2"/><path d="M2 8h16m-12 5h4m11 2-.8.5.1 1-.9.5-.9-.5-.8.5-1-.5.1-1-.8-.5.8-.5-.1-1 1-.5.8.5.9-.5.9.5-.1 1zM19 11v1m0 7v1m3-5h-1m-4 0h-1"/></symbol>
   <symbol id="account-disable" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3.5"/><path d="M2.5 19v-1a6.5 5.5 0 0 1 13 0v1"/><circle cx="18" cy="17" r="4"/><path d="M16 17h4"/></symbol>
   <symbol id="account-reactivate" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.5"/><path d="M3 21v-1a7 5 0 0 1 14 0v1m1-10 2 2 4-5"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="save" viewBox="0 0 24 24"><path d="M5 3h12l4 4v14H3V3z"/><path d="M7 3v6h10V3M7 21v-8h10v8"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/></symbol>
+  <symbol id="logout" viewBox="0 0 24 24"><path d="M10 17l5-5-5-5m5 5H3"/><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7"/></symbol>
 </svg>

@@ -11,8 +11,8 @@ function authError(error) {
   const messages = {
     'auth/invalid-phone-number': 'Enter a valid phone number including the country code.',
     'auth/invalid-verification-code': 'That code is incorrect. Check your SMS and try again.',
-    'auth/code-expired': 'That code expired. Use “Change Number or Resend” to request a new one.',
-    'auth/session-expired': 'That code expired. Use “Change Number or Resend” to request a new one.',
+    'auth/code-expired': 'That code expired. Choose “Resend OTP” for a new code, or “Change Number” to edit your number.',
+    'auth/session-expired': 'That code expired. Choose “Resend OTP” for a new code, or “Change Number” to edit your number.',
     'auth/too-many-requests': 'Too many attempts. Wait a while before trying again.',
     'auth/quota-exceeded': 'SMS verification is temporarily unavailable. Try again later.',
     'auth/operation-not-allowed': 'Phone verification is not available right now. Please contact support.',
@@ -92,9 +92,9 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     const submit = button('Send OTP', null, 'submit');
     const phoneControl = el('div', {class: 'phone-control'},
       el('span', {class: 'country-prefix', 'aria-hidden': 'true'}, '+91'), phone);
-    const form = el('form', {}, field('Exams You Are Preparing For', exams.node,
+    const form = el('form', {}, field('Exams you are preparing for', exams.node,
       'Select one or multiple exams. You can change these later from Profile.'),
-      field('Mobile Number', phoneControl, 'Enter your 10-digit Indian mobile number. Standard SMS rates may apply.'),
+      field('Mobile Number', phoneControl),
       captcha, submit, feedback);
     if (auth.dummy) form.prepend(el('p', {class: 'dummy-login-note'},
       'Local dummy sign-in: enter any mobile number and use OTP 123456. Use 99999 99999 to sign in as admin.'));
@@ -126,20 +126,56 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
       pattern: '[0-9]{6}', maxlength: '6', 'data-pattern-message': 'Enter the 6-digit code sent to your mobile.'});
     code.addEventListener('input', () => { code.value = code.value.replace(/\D/g, '').slice(0, 6); });
     const submit = button('Verify and Sign In', null, 'submit');
-    const resend = button('Change Number or Resend', 'secondary');
+    const changeNumber = button('Change Number', 'secondary');
+    const resendCode = button('Resend OTP', 'secondary');
+    let currentConfirmation = confirmation;
     const feedback = status();
     const form = el('form', {}, el('p', {}, `Code sent to ${number}.`),
-      field('6-Digit OTP', code), el('div', {class: 'actions'}, submit, resend), feedback);
+      field('6-Digit OTP', code), captcha,
+      el('div', {class: 'actions otp-actions'}, submit, changeNumber, resendCode), feedback);
     section.replaceChildren(form);
     code.focus();
-    resend.addEventListener('click', () => showPhone(true));
+    changeNumber.addEventListener('click', () => {
+      clearVerifier();
+      showPhone(true);
+    });
+    resendCode.addEventListener('click', async () => {
+      changeNumber.disabled = true;
+      resendCode.disabled = true;
+      submit.disabled = true;
+      say(feedback, 'Sending a new code…');
+      try {
+        await requireLoginConnection();
+        verifier ||= new sdk.RecaptchaVerifier(auth, captcha, {size: 'invisible'});
+        const nextConfirmation = await sdk.signInWithPhoneNumber(auth, number, verifier);
+        if (!ctx.current()) {
+          clearVerifier();
+          return;
+        }
+        currentConfirmation = nextConfirmation;
+        code.value = '';
+        clearVerifier();
+        say(feedback, 'A new code has been sent.');
+        code.focus();
+      } catch (error) {
+        clearVerifier();
+        if (ctx.current()) say(feedback, authError(error).message, true);
+      } finally {
+        if (ctx.current()) {
+          changeNumber.disabled = false;
+          resendCode.disabled = false;
+          submit.disabled = false;
+        }
+      }
+    });
     bindForm(form, submit, feedback, async () => {
       await requireLoginConnection();
-      resend.disabled = true;
+      changeNumber.disabled = true;
+      resendCode.disabled = true;
       authFlow.begin?.();
       try {
         if (!auth.dummy) await beginTemporaryPhoneSession(sdk, auth);
-        const result = await confirmation.confirm(code.value);
+        const result = await currentConfirmation.confirm(code.value);
         const user = result?.user || auth.currentUser;
         if (!user) throw new Error('Phone verification completed without an account. Retry sign-in.');
         try {
@@ -178,7 +214,8 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
         authFlow.cancel?.();
         throw authError(error);
       } finally {
-        resend.disabled = false;
+        changeNumber.disabled = false;
+        resendCode.disabled = false;
       }
     }, 'Verifying code…');
   }

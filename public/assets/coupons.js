@@ -1,6 +1,6 @@
 import {api} from './services.js';
 import {adminEditorView} from './admin-editor.js';
-import {bindForm, button, el, field, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
+import {bindForm, button, el, field, iconAction, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
 
 const money = amount => new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(amount / 100);
 const istInput = iso => new Date(Date.parse(iso) + 330 * 60_000).toISOString().slice(0, 16);
@@ -66,7 +66,7 @@ export function couponAdmin(ctx) {
       const now = Date.now();
       const state = !item.enabled ? 'Inactive' : now >= Date.parse(item.endsAt) ? 'Expired' :
         item.usedCount >= item.maxUsers ? 'Limit reached' : now < Date.parse(item.startsAt) ? 'Scheduled' : 'Active';
-      const change = button('Edit Coupon', 'secondary');
+      const change = iconAction(button('', 'secondary'), 'edit', 'Edit Coupon');
       change.addEventListener('click', () => edit(item));
       const toggle = button(item.enabled ? 'Deactivate' : 'Enable', 'secondary');
       toggle.addEventListener('click', () => run(toggle, feedback, async () => {

@@ -2,7 +2,7 @@ import {api} from './services.js';
 import {adminEditorView} from './admin-editor.js';
 import {coverPicker} from './publishing-media.js';
 import {maxVideoBytes, uploadChapterVideo, videoAccept, videoType} from './chapter-upload.js';
-import {bindForm, button, el, field, heading, icon, idPart, link, rule, run, say, status, textValue} from './ui.js?v=workspace-refresh-v1';
+import {bindForm, button, el, field, heading, icon, iconAction, idPart, link, rule, run, say, setButtonLabel, status, textValue} from './ui.js?v=workspace-refresh-v1';
 
 const kinds = [
   {id: 'content', label: 'Course Content'},
@@ -109,7 +109,7 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
       const parentChoice = folderForm.querySelector('select');
       const save = folderForm.querySelector('button');
       folderForm.hidden = true;
-      const edit = button('Edit Folder', 'secondary');
+      const edit = iconAction(button('', 'secondary'), 'edit', 'Edit Folder');
       const cancel = button('Cancel', 'secondary');
       cancel.setAttribute('data-edit-cancel', '');
       cancel.addEventListener('click', () => {
@@ -181,7 +181,7 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
           fileField.querySelector('label').textContent = pdf.dataset.label;
           fileField.querySelector(`#${pdf.id}-hint`).textContent = video ?
             'MP4, WebM, or MOV, up to 300 MB.' : 'PDF pages are protected and watermarked.';
-          upload.textContent = video ? 'Upload Video to Folder' : 'Upload PDF to Folder';
+          setButtonLabel(upload, video ? 'Upload Video to Folder' : 'Upload PDF to Folder');
           if (covers) {
             covers.node.hidden = video;
             covers.file.disabled = video;

@@ -46,16 +46,28 @@ test('admin gallery uploads and removals persist independently of courses, inclu
   const response = await request('/admin/home-banners?title=New%20banner', 'POST', bytes);
   assert.equal(response.status, 201);
   const uploaded = await response.json();
-  assert.equal((await images()).length, 5);
+  assert.deepEqual((await images()).map(image => image.id), [uploaded.id, ...defaultHomeBanners.map(image => image.id)]);
   assert.equal((await request('/admin/home-banners?title=Duplicate', 'POST', bytes)).status, 409);
   const stored = await sharp(Buffer.from(await (await request(uploaded.url.replace('/api', ''))).arrayBuffer())).metadata();
   assert.deepEqual([stored.width, stored.height], [1600, 900]);
+  const secondBytes = await sharp({create: {width: 1600, height: 900, channels: 3, background: '#7a3142'}}).png().toBuffer();
+  const secondResponse = await request('/admin/home-banners?title=Second', 'POST', secondBytes);
+  assert.equal(secondResponse.status, 201);
+  const second = await secondResponse.json();
+  const expectedOrder = [second.id, uploaded.id, ...defaultHomeBanners.map(image => image.id)];
+  assert.deepEqual((await images()).map(image => image.id), expectedOrder);
+  await new Promise(resolve => server.close(resolve));
+  server = app().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  assert.deepEqual((await images()).map(image => image.id), expectedOrder);
   const extra = await Promise.all(['#543298', '#987623'].map(async background => {
     const body = await sharp({create: {width: 1600, height: 900, channels: 3, background}}).png().toBuffer();
     return request('/admin/home-banners?title=Concurrent', 'POST', body);
   }));
   assert.deepEqual(extra.map(response => response.status), [201, 201]);
-  assert.equal((await images()).length, 7);
+  const concurrentOrder = (await images()).map(image => image.id);
+  assert.equal(concurrentOrder.length, 8);
+  assert.deepEqual(concurrentOrder.slice(2), expectedOrder);
   for (const image of await images()) {
     assert.equal((await request(`/admin/home-banners/${image.id}`, 'DELETE')).status, 204);
   }

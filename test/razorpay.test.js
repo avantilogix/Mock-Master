@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
 import {once} from 'node:events';
 import test from 'node:test';
+import {PDFDocument} from 'pdf-lib';
 import {createApp} from '../server/app.js';
 import {openDatabase} from '../server/database.js';
 import {razorpayCheckoutFields, razorpayGateway, requireOrderAmount} from '../firebase-functions/razorpay.js';
@@ -72,4 +73,75 @@ test('online payments report 503 when Razorpay is not configured', async t => {
   const response = await fetch(`http://127.0.0.1:${server.address().port}/api/create-order`, {method: 'POST',
     headers: {Authorization: 'Bearer student', 'Content-Type': 'application/json'}, body: JSON.stringify({courseId: 'one'})});
   assert.equal(response.status, 503);
+});
+
+test('e-book online payments use the book price and unlock only for the verified buyer', async t => {
+  const db = openDatabase(':memory:');
+  for (const uid of ['student', 'other', 'pending', 'rejected']) {
+    db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run(uid, uid);
+  }
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const addBook = db.prepare('INSERT INTO ebooks(id,title,description,price,pages,pdf,created_at) VALUES (?,?,?,?,?,?,?)');
+  addBook.run('book', 'E-book', 'Notes', 7500, 1, Buffer.from(await pdf.save()), '2025-01-01');
+  addBook.run('cheap', 'Cheap', 'Notes', 50, 1, Buffer.from('pdf'), '2025-01-01');
+  for (const status of ['pending', 'rejected']) {
+    db.prepare(`INSERT INTO ebook_orders(id,uid,ebook,amount,transaction_ref,payment_status,submitted_at)
+      VALUES (?,?,?,?,?,?,?)`).run(status, status, 'book', 7500, 'OLDREF', status, '2025-01-01');
+  }
+  let created = 0;
+  const gateway = {...razorpayGateway({keyId: 'rzp_test_key', keySecret: secret}),
+    createOrder: async ({amount}) => ({id: `ebook_order_${++created}`, amount, currency: 'INR'})};
+  const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'}), razorpay: gateway})
+    .listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
+  const request = (path, uid, method = 'GET', body) => fetch(`http://127.0.0.1:${server.address().port}/api${path}`,
+    {method, headers: {Authorization: `Bearer ${uid}`, 'Content-Type': 'application/json'},
+      body: body === undefined ? undefined : JSON.stringify(body)});
+
+  assert.equal((await (await request('/ebooks/book/payment', 'student')).json()).onlinePayment, true);
+  assert.equal((await request('/ebooks/cheap/razorpay-order', 'student', 'POST', {})).status, 422);
+  assert.equal((await request('/ebooks/book/razorpay-order', 'pending', 'POST', {})).status, 409);
+  assert.equal((await request('/ebooks/book/razorpay-order', 'student', 'POST', {expectedAmount: 1})).status, 409);
+  const createdOrder = await request('/ebooks/book/razorpay-order', 'student', 'POST', {amount: 1, expectedAmount: 7500});
+  assert.equal(createdOrder.status, 201);
+  assert.deepEqual(await createdOrder.json(),
+    {order_id: 'ebook_order_1', amount: 7500, currency: 'INR', key_id: 'rzp_test_key', description: 'E-book'});
+  const payload = {razorpay_order_id: 'ebook_order_1', razorpay_payment_id: 'pay_1',
+    razorpay_signature: sign('ebook_order_1', 'pay_1')};
+  assert.equal((await request('/ebooks/razorpay-verify', 'student', 'POST', {...payload, razorpay_signature: 'invalid'})).status, 400);
+  assert.equal((await request('/ebooks/razorpay-verify', 'other', 'POST', payload)).status, 404);
+  assert.equal((await request('/ebooks/book/pages/1', 'student')).status, 403);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM ebook_orders WHERE uid='student'").get().count, 0);
+  assert.equal((await request('/ebooks/razorpay-verify', 'student', 'POST', payload)).status, 200);
+  assert.equal((await request('/ebooks/book/pages/1', 'student')).status, 200);
+  assert.equal((await request('/ebooks/book/pages/1', 'other')).status, 403);
+  assert.equal((await request('/ebooks/razorpay-verify', 'student', 'POST', payload)).status, 200);
+  const differentPayment = {...payload, razorpay_payment_id: 'pay_2', razorpay_signature: sign('ebook_order_1', 'pay_2')};
+  assert.equal((await request('/ebooks/razorpay-verify', 'student', 'POST', differentPayment)).status, 409);
+  assert.equal((await request('/ebooks/book/razorpay-order', 'student', 'POST', {})).status, 409);
+  const order = db.prepare("SELECT payment_status, payment, amount FROM ebook_orders WHERE uid='student'").get();
+  assert.deepEqual({...order}, {payment_status: 'approved', payment: 'razorpay:pay_1', amount: 7500});
+
+  assert.equal((await request('/ebooks/book/razorpay-order', 'rejected', 'POST', {})).status, 201);
+  const retry = {razorpay_order_id: 'ebook_order_2', razorpay_payment_id: 'pay_3',
+    razorpay_signature: sign('ebook_order_2', 'pay_3')};
+  assert.equal((await request('/ebooks/razorpay-verify', 'rejected', 'POST', retry)).status, 200);
+  assert.equal(db.prepare("SELECT payment_status FROM ebook_orders WHERE uid='rejected'").get().payment_status, 'approved');
+  assert.equal(db.prepare("SELECT payment_status FROM ebook_orders WHERE uid='pending'").get().payment_status, 'pending');
+});
+
+test('e-book checkout reports an unconfigured online gateway', async t => {
+  const db = openDatabase(':memory:');
+  db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run('student', 'student');
+  db.prepare('INSERT INTO ebooks(id,title,description,price,pages,pdf,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run('book', 'E-book', 'Notes', 100, 1, Buffer.from('pdf'), '2025-01-01');
+  const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'})}).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
+  const base = `http://127.0.0.1:${server.address().port}/api/ebooks/book`;
+  const headers = {Authorization: 'Bearer student', 'Content-Type': 'application/json'};
+  assert.equal((await (await fetch(`${base}/payment`, {headers})).json()).onlinePayment, false);
+  assert.equal((await fetch(`${base}/razorpay-order`, {method: 'POST', headers, body: '{}'})).status, 503);
 });

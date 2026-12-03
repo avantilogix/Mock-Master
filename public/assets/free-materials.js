@@ -1,9 +1,9 @@
 import {api} from './services.js';
 import {adminEditorView} from './admin-editor.js';
 import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
-import {folderAncestors, materialFolderBrowser} from './course.js?v=home-course-discovery-v3';
+import {folderAncestors, materialFolderBrowser} from './course.js?v=compact-free-material-v1';
 import {downloadMessage, saveDownload} from './saved-content.js?v=merge-resolved-v1';
-import {backLink, bindForm, button, confirmDelete, el, expandableSummary, field, heading, icon, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
+import {backLink, bindForm, button, confirmDelete, el, expandableSummary, field, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, status, textValue} from './ui.js?v=merge-resolved-v1';
 
 async function download(ctx, item) {
   return saveDownload(ctx, {type: 'free-material', id: item.id, title: item.title, pages: item.pages,
@@ -12,7 +12,6 @@ async function download(ctx, item) {
 
 function downloadButton(ctx, item, feedback) {
   const control = button('Download', 'secondary');
-  control.prepend(icon('download', 'line-icon'));
   control.addEventListener('click', () => run(control, feedback, async () => {
     say(feedback, downloadMessage(await download(ctx, item)));
   }, 'Saving to this device…'));
@@ -40,15 +39,18 @@ export function showFreeMaterials(main, ctx, action) {
         content.replaceChildren(materialFolderBrowser(folders, items, group =>
           el('div', {class: 'grid free-material-grid'}, group.map(item => {
             const feedback = status();
+            const viewPdf = iconAction(link('', `#free-material/${idPart(item.id)}`,
+              'button secondary icon-button free-material-view-action'), 'eye', 'View PDF');
             return el('article', {class: 'panel card free-material-card'}, el('div', {class: 'card-body'},
-              icon('file', 'line-icon'),
+              icon('file', 'line-icon'), viewPdf,
               expandableSummary(ctx, item.title, el('h2', {}, item.title)),
               el('p', {class: 'muted free-material-pages'}, `${item.pages} pages`),
-              el('div', {class: 'actions'}, link('View PDF', `#free-material/${idPart(item.id)}`, 'button'),
-                item.downloadsEnabled ? downloadButton(ctx, item, feedback) : null), feedback));
+              el('div', {class: 'actions'},
+                item.downloadsEnabled ? downloadButton(ctx, item, feedback) : null),
+              feedback));
           })), {
             rootLabel: 'Free Study Material', breadcrumbPrefix: [link('Home', '#home', 'course-folder-crumb')],
-            groupBySubject: false, restore: {folder: activeFolder},
+            hideBreadcrumbs: true, groupBySubject: false, restore: {folder: activeFolder},
             onNavigate: (folderId, path) => {
               activeFolder = folderId;
               ctx.replaceHash(folderHash(folderId));
@@ -159,20 +161,21 @@ export function freeMaterialsAdmin(ctx) {
     const parent = destinations(activeFolder);
     const create = button('Create Folder', null, 'submit');
     const createStatus = status();
-    const createForm = el('form', {class: 'folder-create-form'},
-      field('New Folder Name', name), field('Create Inside', parent), create, createStatus);
+    const selectedActions = el('div', {class: 'free-material-folder-actions'});
+    const createForm = el('form', {class: 'folder-create-form free-material-folder-form'},
+      field('New Folder Name', name), field('Create Inside', parent),
+      el('div', {class: 'free-material-folder-toolbar'}, create, selectedActions), createStatus);
     bindForm(createForm, create, createStatus, async () => {
       await api('/admin/free-materials/folders', {ctx, auth: true, method: 'POST',
         json: {kind: 'content', name: textValue(name, 'Folder name'), parentId: parent.value || null}});
       await reload();
       say(feedback, 'Folder created.');
     }, 'Creating folder…');
-    const selectedActions = el('div', {class: 'free-material-folder-actions'});
     const browser = materialFolderBrowser(folders, workspace.items, items =>
       el('div', {class: 'manage-list'}, items.map(item => {
         const rowFeedback = status();
-        const edit = button('Edit', 'secondary');
-        const row = el('article', {class: 'manage-item'},
+        const edit = iconAction(button('', 'secondary'), 'edit', 'Edit');
+        const row = el('article', {class: 'manage-item free-material-manage-item'},
           el('h3', {}, item.title), el('p', {class: 'muted'},
             `${item.pages} pages · ${item.downloadsEnabled ? 'Downloads on' : 'View only'}`),
           el('div', {class: 'actions'}, edit, confirmDelete(rowFeedback, async () => {
@@ -184,7 +187,7 @@ export function freeMaterialsAdmin(ctx) {
         return row;
       })), {
         rootLabel: 'Free Study Material', breadcrumbPrefix: [link('Admin', '#admin', 'course-folder-crumb')],
-        groupBySubject: false, restore: {folder: activeFolder},
+        hideBreadcrumbs: true, groupBySubject: false, restore: {folder: activeFolder},
         onNavigate: folderId => {
           activeFolder = folderId;
           parent.value = folderId;
@@ -196,7 +199,7 @@ export function freeMaterialsAdmin(ctx) {
           selectedActions.replaceChildren();
           const selected = folders.find(folder => folder.id === folderId);
           if (!selected) return;
-          const edit = button('Edit Folder', 'secondary');
+          const edit = iconAction(button('', 'secondary'), 'edit', 'Edit Folder');
           const result = status();
           selectedActions.append(el('div', {class: 'actions'}, edit,
             confirmDelete(result, async () => {
@@ -228,7 +231,7 @@ export function freeMaterialsAdmin(ctx) {
           });
         },
       });
-    list.replaceChildren(panel('Manage Folders', createForm, selectedActions), browser);
+    list.replaceChildren(panel('Manage Folders', createForm), browser);
   };
   return {list: content, add: panel('Publish Free Study Material', editor()), reload: () =>
     loadInto(list, ctx, reload)};

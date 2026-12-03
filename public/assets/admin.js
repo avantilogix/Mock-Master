@@ -4,8 +4,8 @@ import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resol
 import {visibilitySelect} from './visibility.js';
 import {courseAnalyticsPanel} from './course-analytics.js';
 import {publishedManager, weekdays} from './admin-manage.js?v=student-results-register-v1';
-import {freeMaterialsAdmin} from './free-materials.js?v=admin-edit-screens-v1';
-import {couponAdmin} from './coupons.js?v=admin-edit-screens-v1';
+import {freeMaterialsAdmin} from './free-materials.js?v=compact-free-material-v1';
+import {couponAdmin} from './coupons.js?v=edit-icon-alignment-v1';
 import {homeBannersAdmin} from './home-banners.js?v=home-banners-v1';
 import {adminContentForm} from './reports.js?v=refresh-icons-v3';
 import {coverPicker} from './publishing-media.js';
@@ -13,7 +13,7 @@ import {importQuestionReview, manualQuestions} from './manual-questions.js?v=bil
 import {subjectQuestionManager} from './question-sections.js?v=subject-import-label-v1';
 import {questionData} from './question-data.js';
 import {maxVideoBytes, uploadChapterVideo, videoAccept, videoType} from './chapter-upload.js';
-import {bindForm, button, el, entries, field, fieldError, formatDate, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, status, textValue, validate} from './ui.js?v=download-icon-controls-v1';
+import {bindForm, button, el, entries, field, fieldError, formatDate, heading, icon, iconAction, idPart, link, loadInto, panel, rule, run, say, setButtonLabel, status, textValue, validate} from './ui.js?v=download-icon-controls-v1';
 
 const pdfAccept = '.pdf,application/pdf';
 
@@ -101,59 +101,6 @@ export function showAdmin(main, ctx, folderTarget = null) {
     videoForm.reset();
     say(videoFeedback, 'Video published in the YouTube library.');
   }, 'Publishing video…');
-  const payeeName = el('input', {required: '', maxlength: '100', placeholder: 'Mission Selection'});
-  const upiId = el('input', {maxlength: '120', autocomplete: 'off', placeholder: 'missionselection@upi'});
-  const paymentMethod = el('select', {required: ''},
-    el('option', {value: 'upi'}, 'UPI ID only'), el('option', {value: 'qr'}, 'QR code only'),
-    el('option', {value: 'both'}, 'UPI ID and QR code'));
-  rule(upiId, value => {
-    if (!value) return paymentMethod.value === 'qr' ? '' : 'UPI ID is required when UPI checkout is enabled.';
-    return /^[A-Za-z0-9._-]{2,80}@[A-Za-z0-9.-]{2,40}$/.test(value) ? '' : 'Enter a valid UPI ID, for example name@bank.';
-  });
-  paymentMethod.addEventListener('change', () => upiId.dispatchEvent(new Event('change')));
-  const paymentQr = rule(el('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp'}), (_, control) =>
-    !control.files[0] || /^image\/(png|jpeg|webp)$/i.test(control.files[0].type) ? '' : 'Choose a PNG, JPEG, or WebP image.');
-  const paymentQrPreview = el('img', {class: 'payment-qr-preview', alt: 'Current payment QR code', hidden: ''});
-  const paymentQrStatus = el('p', {class: 'muted', role: 'status'});
-  const savePayment = button('Save Payment Options', null, 'submit');
-  const uploadQr = button('Upload QR Image', 'secondary');
-  const paymentFeedback = status();
-  const paymentForm = el('form', {}, field('Payment Method Shown to Students', paymentMethod),
-    field('UPI Payee Name', payeeName), field('UPI ID', upiId),
-    field('QR Image (optional unless QR is enabled)', paymentQr, 'Leave blank to keep the current QR image.'),
-    paymentQrStatus, paymentQrPreview,
-    el('div', {class: 'actions'}, uploadQr, savePayment), paymentFeedback);
-  savePayment.type = 'submit';
-  api('/admin/payment-settings', {ctx, auth: true}).then(values => {
-    paymentMethod.value = values.method || 'upi';
-    payeeName.value = values.payeeName || '';
-    upiId.value = values.upiId || '';
-    paymentQrStatus.textContent = values.customQr ? 'A payment QR image is currently configured.' : 'No custom payment QR image is configured.';
-    paymentQrPreview.hidden = !values.customQr;
-    if (values.customQr) paymentQrPreview.src = `/api/payment-qr?updated=${Date.now()}`;
-  }).catch(error => { if (ctx.current()) say(paymentFeedback, error.message, true); });
-  uploadQr.addEventListener('click', async () => {
-    const file = paymentQr.files[0];
-    if (!file) {
-      fieldError(paymentQr, 'Choose a QR image to upload.');
-      return paymentQr.focus();
-    }
-    if (!fieldError(paymentQr, paymentQr.validate('', paymentQr))) return paymentQr.focus();
-    run(uploadQr, paymentFeedback, async () => {
-      await api('/admin/payment-qr', {ctx, auth: true, method: 'POST', binary: file,
-        imageUpload: file.type});
-      paymentQrStatus.textContent = 'A payment QR image is currently configured.';
-      paymentQrPreview.src = `/api/payment-qr?updated=${Date.now()}`;
-      paymentQrPreview.hidden = false;
-      say(paymentFeedback, 'QR image uploaded. Save the selected payment method to enable it.');
-    }, 'Uploading QR image…');
-  });
-  bindForm(paymentForm, savePayment, paymentFeedback, async () => {
-    await api('/admin/payment-settings', {ctx, auth: true, method: 'PUT', json: {
-      method: paymentMethod.value, payeeName: payeeName.value.trim(), upiId: upiId.value.trim(),
-    }});
-    say(paymentFeedback, 'Student checkout payment options updated.');
-  }, 'Saving payment options…');
   const youtube = httpsLink(el('input', {type: 'url', placeholder: 'https://youtube.com/@yourchannel'}));
   const instagram = httpsLink(el('input', {type: 'url', placeholder: 'https://instagram.com/yourpage'}));
   const telegram = httpsLink(el('input', {type: 'url', placeholder: 'https://t.me/yourcommunity'}));
@@ -519,7 +466,6 @@ export function showAdmin(main, ctx, folderTarget = null) {
       const disabled = Boolean(student.disabled);
       const action = button(disabled ? 'Reactivate Account' : 'Disable Account',
         disabled ? 'secondary student-action student-reactivate' : 'danger secondary student-action student-disable');
-      action.prepend(icon(disabled ? 'account-reactivate' : 'account-disable', 'line-icon'));
       const feedback = status();
       action.addEventListener('click', () => run(action, feedback, async () => {
         await post(`/admin/students/${idPart(student.uid)}/status`, {json: {disabled: !disabled}});
@@ -587,9 +533,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
     'See everything you have published with its date. Edit details or delete items students should no longer see.'), manager.node));
   loadPayments();
   loadEbooks();
-  main.append(panel('Payment Information', el('p', {class: 'muted'},
-    'Choose what students see at checkout. UPI and QR payment proofs still require admin approval.'), paymentForm),
-    panel('Student Timetable', scheduleForm),
+  main.append(panel('Student Timetable', scheduleForm),
     panel('E-Books', ebookForm, ebooks),
     panel('Physical Books', physicalForm, physicalBooks),
     panel('Physical Book Orders', physicalOrders),
@@ -840,7 +784,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
     publish.hidden = step !== 4;
     backStep.hidden = step === 1;
     nextStep.hidden = step === 4;
-    nextStep.textContent = `Continue to ${stepLabels[step] || 'Final'}`;
+    setButtonLabel(nextStep, `Continue to ${stepLabels[step] || 'Final'}`);
     stepButtons.forEach((control, index) => {
       if (index + 1 === step) control.setAttribute('aria-current', 'step');
       else control.removeAttribute('aria-current');
@@ -891,7 +835,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
     fileField.querySelector('label').textContent = pdf.dataset.label;
     fileHint.textContent = isVideo() ? 'MP4, WebM, or MOV, up to 300 MB. It will appear under the chosen chapter.' :
       'PDF files are converted into protected, watermarked pages.';
-    upload.textContent = isVideo() ? 'Upload Video' : 'Upload Book';
+    setButtonLabel(upload, isVideo() ? 'Upload Video' : 'Upload Book');
     if (bookCovers) {
       bookCovers.node.hidden = isVideo();
       bookCovers.file.disabled = isVideo();
@@ -1121,15 +1065,13 @@ export function showAdmin(main, ctx, folderTarget = null) {
       open: () => openList({label: 'Students', list: findPanel('Student Accounts')})},
     {label: 'Support', description: 'Student help requests', icon: 'support',
       open: () => openList({label: 'Support', list: findPanel('Support Inbox'), onOpen: loadSupport})},
-    {label: 'Payment Settings', description: 'UPI ID, QR image, and methods', icon: 'payment-settings',
-      open: () => openList({label: 'Payment Settings', list: findPanel('Payment Information')})},
     {label: 'Social Links', description: 'YouTube, Instagram, and Telegram', icon: 'share',
       open: () => openList({label: 'Social Links', list: findPanel('Social Media Links')})},
   ];
   const showOverview = () => {
     const groups = [
       ['Learning', ['Courses', 'Home Banners', 'Mock Tests', 'Free Test Series', 'Study Materials', 'Free Study Material', 'Learning Resources']],
-      ['Commerce', ['Course Payments', 'Coupons', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders', 'Payment Settings']],
+      ['Commerce', ['Course Payments', 'Coupons', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders']],
       ['Operations', ['YouTube Videos', 'Timetable', 'Students', 'Support', 'Social Links']],
     ];
     menu.replaceChildren(...groups.map(([label, names]) => el('section', {class: 'admin-area-group'},

@@ -204,7 +204,6 @@ export function showDashboard(main, ctx, me, userDisplayName) {
         shortcut('courses', 'My Courses', 'Continue purchased learning', '#my-courses', 'mint'),
         shortcut('test', 'Test Series', 'Practice exam questions', '#test-series', 'blue'),
         shortcut('courses', 'Book Store', 'Find secure study books', '#book-store', 'orange'),
-        shortcut('files', 'Study Materials', 'Explore your course PDFs and videos', '#materials', 'purple'),
         shortcut('files', 'Free Study Material', 'Read free PDFs', '#free-materials', 'purple'),
         shortcut('test', 'Free Test Series', 'Practise free tests', '#free-tests', 'blue'),
         shortcut('news', 'Current Affairs', 'Daily exam updates', '#current-affairs', 'rose'),
@@ -456,7 +455,7 @@ export function folderAncestors(folders, folderId) {
 }
 
 export function materialFolderBrowser(folders, items, renderItems, {
-  removeBreadcrumbs = false, restore, parentPage, rootLabel = 'All folders',
+  removeBreadcrumbs = false, hideBreadcrumbs = false, restore, parentPage, rootLabel = 'All folders',
   breadcrumbPrefix = [], groupBySubject = true, onNavigate,
 } = {}) {
   if (!folders?.length && !breadcrumbPrefix.length) return renderItems(items, {removeBreadcrumbs, restore, parentPage});
@@ -499,7 +498,7 @@ export function materialFolderBrowser(folders, items, renderItems, {
   function showFolder(folderId, focusHeading = false) {
     const path = folderAncestors(folders, folderId);
     let breadcrumbs = null;
-    if (!removeBreadcrumbs) {
+    if (!removeBreadcrumbs && !hideBreadcrumbs) {
       breadcrumbs = el('nav', {class: 'course-folder-breadcrumbs', 'aria-label': 'Folder path'});
       for (const crumb of breadcrumbPrefix) breadcrumbs.append(crumb,
         el('span', {class: 'course-folder-chevron', 'aria-hidden': 'true'}, '›'));
@@ -527,7 +526,7 @@ export function materialFolderBrowser(folders, items, renderItems, {
     const contents = folderId ?
       [...(itemGroups.get(folderId) || []), ...(promotedItems.get(folderId) || [])] :
       (itemGroups.get(folderId) || []).filter(item => !promotedRootItems.has(item.id));
-    const backButton = removeBreadcrumbs && folderId && !contents.length ?
+    const backButton = folderId && (hideBreadcrumbs || (removeBreadcrumbs && !contents.length)) ?
       folderBackButton(() => showFolder(path.length > 1 ? path[path.length - 2].id : '', true)) : null;
     const sections = [];
     let folderSection = null;
@@ -565,8 +564,10 @@ export function materialFolderBrowser(folders, items, renderItems, {
     }
 
     const header = removeBreadcrumbs ? null :
-      el('div', {class: 'course-folder-header'}, breadcrumbs, title);
-    browser.replaceChildren(...(header ? [header] : []), ...(backButton ? [backButton] : []), ...sections);
+      el('div', {class: hideBreadcrumbs && backButton ? 'course-folder-header course-folder-header-with-back' :
+        'course-folder-header'}, hideBreadcrumbs ? backButton : breadcrumbs, title);
+    browser.replaceChildren(...(header ? [header] : []),
+      ...(removeBreadcrumbs && backButton ? [backButton] : []), ...sections);
     onNavigate?.(folderId, path);
     if (focusHeading) {
       (browser.querySelector('.course-folder-heading') || browser.querySelector('.course-folder-entry'))?.focus();
@@ -808,7 +809,6 @@ function iconStartTest(courseId, testId) {
 
 function questionPaperButton(ctx, test) {
   const control = button('Download Question Paper', 'secondary test-series-action test-series-paper');
-  control.prepend(icon('download', 'line-icon'));
   const feedback = status();
   control.addEventListener('click', () => run(control, feedback, async () => {
     say(feedback, downloadMessage(await downloadQuestionPaper(ctx, test)));

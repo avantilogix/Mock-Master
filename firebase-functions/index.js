@@ -829,11 +829,72 @@ function createApp() {
     const item = orders[0];
     res.json({
       amount: book.price,
+      onlinePayment: Boolean(gateway()),
       payment: { ...await paymentDetails(), qr: '/api/payment-qr' },
       order: item ? { id: item.id, amount: item.amount, status: item.paymentStatus,
         reference: item.transactionRef, note: item.paymentNote, reviewNote: item.reviewNote,
         submittedAt: item.submittedAt } : null,
     });
+  });
+  api.post('/ebooks/:id/razorpay-order', paymentLimit, async (req, res) => {
+    const razorpay = requireRazorpay(gateway());
+    const bookRef = db.collection('ebooks').doc(req.params.id);
+    const book = value(await bookRef.get());
+    if (!book || book.archived) fail(404, 'E-book not found.');
+    const {uid} = req.user;
+    const orders = db.collection('ebookOrders');
+    const orderQuery = orders.where('uid', '==', uid).where('ebook', '==', book.id);
+    const existing = (await orderQuery.get()).docs.map(value);
+    if (existing.some(order => order.paymentStatus === 'approved')) fail(409, 'You already own this e-book.');
+    if (existing.some(order => order.paymentStatus === 'pending')) fail(409, 'A payment request is already waiting for admin review.');
+    checkQuotedAmount(req.body?.expectedAmount, book.price);
+    requireOrderAmount(book.price);
+    const order = await razorpay.createOrder({amount: book.price, notes: {uid, ebook: book.id}});
+    await db.runTransaction(async transaction => {
+      const [bookSnapshot, orderSnapshots] = await Promise.all([transaction.get(bookRef), transaction.get(orderQuery)]);
+      const current = value(bookSnapshot);
+      if (!current || current.archived) fail(404, 'E-book not found.');
+      checkQuotedAmount(book.price, current.price);
+      const latest = orderSnapshots.docs.map(value);
+      if (latest.some(item => item.paymentStatus === 'approved')) fail(409, 'You already own this e-book.');
+      if (latest.some(item => item.paymentStatus === 'pending')) fail(409, 'A payment request is already waiting for admin review.');
+      transaction.create(db.collection('razorpayEbookOrders').doc(order.id), {
+        uid, ebook: book.id, amount: book.price, status: 'created', paymentId: '', createdAt: new Date().toISOString(),
+      });
+    });
+    res.status(201).json({order_id: order.id, amount: order.amount, currency: order.currency,
+      key_id: razorpay.keyId, description: book.title});
+  });
+  api.post('/ebooks/razorpay-verify', paymentLimit, async (req, res) => {
+    const razorpay = requireRazorpay(gateway());
+    const fields = razorpayCheckoutFields(req.body);
+    requireValidSignature(razorpay, fields);
+    const {uid} = req.user;
+    const pendingRef = db.collection('razorpayEbookOrders').doc(fields.orderId);
+    const orders = db.collection('ebookOrders');
+    await db.runTransaction(async transaction => {
+      const pending = value(await transaction.get(pendingRef));
+      if (!pending || pending.uid !== uid) fail(404, 'Payment order not found.');
+      if (pending.status === 'paid') {
+        if (pending.paymentId !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
+        return;
+      }
+      const snapshots = await transaction.get(orders.where('uid', '==', uid).where('ebook', '==', pending.ebook));
+      const existing = snapshots.docs.map(value);
+      const now = new Date().toISOString();
+      if (!existing.some(order => order.paymentStatus === 'approved')) {
+        const previous = existing.find(order => order.paymentStatus === 'pending') || existing[0];
+        const ref = orders.doc(previous?.id || idFor(uid, `ebook-${pending.ebook}`));
+        transaction.set(ref, {
+          uid, ebook: pending.ebook, amount: pending.amount, transactionRef: fields.paymentId,
+          paymentNote: 'Razorpay', payment: `razorpay:${fields.paymentId}`, paymentStatus: 'approved',
+          reviewNote: '', submittedAt: now, reviewedAt: now, reviewedBy: 'razorpay',
+          createdAt: previous?.createdAt || now,
+        });
+      }
+      transaction.update(pendingRef, {status: 'paid', paymentId: fields.paymentId, paidAt: now});
+    });
+    res.json({success: true, status: 'approved'});
   });
   api.post('/ebooks/:id/payment', paymentLimit, async (req, res) => {
     const book = value(await db.collection('ebooks').doc(req.params.id).get());
@@ -2049,7 +2110,8 @@ function createApp() {
       const book = value(await tx.get(ref));
       if (!book) fail(404, 'E-book not found.');
       const orders = await tx.get(db.collection('ebookOrders').where('ebook', '==', req.params.id).limit(1));
-      if (!orders.empty) {
+      const onlineOrders = await tx.get(db.collection('razorpayEbookOrders').where('ebook', '==', req.params.id).limit(1));
+      if (!orders.empty || !onlineOrders.empty) {
         tx.update(ref, {archived: true});
         return {archived: true};
       }

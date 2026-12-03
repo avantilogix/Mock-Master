@@ -13,7 +13,7 @@ export function homeBannersAdmin(ctx) {
   const list = el('div', {class: 'home-banner-admin-list'});
   const count = el('p', {class: 'muted'});
   const form = el('form', {class: 'home-banner-upload'},
-    field('Banner Image', file, 'Exactly 1600 × 900 pixels (16:9). JPEG, PNG, or WebP, up to 6 MB. Uploads appear on Home immediately.'),
+    field('Banner Image', file, 'Exactly 1600 × 900 pixels (16:9). JPEG, PNG, or WebP, up to 6 MB. New uploads appear first on Home.'),
     upload, feedback);
   let busy = false;
   const render = images => {

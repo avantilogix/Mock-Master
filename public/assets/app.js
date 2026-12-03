@@ -1,6 +1,6 @@
 import {showCatalog, showContentLibrary, showCourse, showCourseDiscussion, showDashboard, showMyCourses} from './course.js?v=fast-home-v1';
 import {api, firebaseAuth} from './services.js';
-import {showSignIn} from './signin.js?v=fast-home-v1';
+import {showSignIn} from './signin.js?v=otp-resend-v1';
 import {examPreferenceField, normalizeExamPreferences} from './exam-preferences.js';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {changePasswordForPhoneUser} from './password-verification.js';
@@ -644,7 +644,7 @@ function render(focus = false) {
     case 'materials': showContentLibrary(main, ctx, current?.me, parsed.page, {signInLink, query: parsed.query}); break;
     case 'free-materials':
     case 'free-material':
-      loadPage(ctx, () => import('./free-materials.js?v=admin-edit-screens-v1'), module =>
+      loadPage(ctx, () => import('./free-materials.js?v=compact-free-material-v1'), module =>
         parsed.page === 'free-materials' ? module.showFreeMaterials(main, ctx, {signInLink, query: parsed.query}) :
           current ? module.showFreeMaterial(main, ctx, courseId) : needSignIn());
       break;
@@ -656,7 +656,11 @@ function render(focus = false) {
     case 'ebook-demo':
       loadPage(ctx, () => import('./ebooks.js?v=pdf-pinch-pan-v1'), module => {
         if (parsed.page === 'book-store') module.showEbookStore(main, ctx, {signInLink});
-        else if (parsed.page === 'ebook') module.showEbook(main, ctx, courseId, {signInLink});
+        else if (parsed.page === 'ebook') module.showEbook(main, ctx, courseId, {signInLink, purchased: title => {
+          if (!ctx.current()) return;
+          notice.textContent = `Payment approved. You now have access to ${title}.`;
+          render(true);
+        }});
         else module.showEbookDemo(main, ctx, courseId);
       });
       break;
@@ -770,7 +774,7 @@ function render(focus = false) {
           el('div', {class: 'actions'}, refresh,
             iconAction(link('', '#catalog', 'button secondary icon-button'), 'back', 'Back to Missions')), feedback);
       }
-      else loadPage(ctx, () => import('./admin.js?v=home-banners-v1'), module =>
+      else loadPage(ctx, () => import('./admin.js?v=compact-free-material-v1'), module =>
         module.showAdmin(main, ctx, parsed.page === 'admin-publish-test' ? {courseId, folderId: itemId} : null));
       break;
     case 'admin-course':
@@ -779,7 +783,7 @@ function render(focus = false) {
       else if (!current.me.admin) {
         main.append(...heading('Admin access required',
           'The server must verify your account before you can organize course content.'));
-      } else loadPage(ctx, () => import('./admin-course-workspace.js?v=admin-edit-screens-v1'), module =>
+      } else loadPage(ctx, () => import('./admin-course-workspace.js?v=edit-icon-alignment-v1'), module =>
         module.showAdminCourseWorkspace(main, ctx, courseId));
       break;
     default: main.append(...heading('Page not found'),

@@ -58,9 +58,11 @@ function openWebCheckout(order, {onFailed}) {
   });
 }
 
-export async function payWithRazorpay({ctx, courseId, couponCode, useCredits, expectedAmount, onOpen, onFailed}) {
-  const order = await api('/create-order', {ctx, auth: true, method: 'POST',
-    json: {courseId, couponCode, useCredits, expectedAmount}});
+export async function payWithRazorpay({ctx, courseId, ebookId, couponCode, useCredits, expectedAmount, onOpen, onFailed}) {
+  const createPath = ebookId ? `/ebooks/${encodeURIComponent(ebookId)}/razorpay-order` : '/create-order';
+  const verifyPath = ebookId ? '/ebooks/razorpay-verify' : '/verify-payment';
+  const order = await api(createPath, {ctx, auth: true, method: 'POST',
+    json: ebookId ? {expectedAmount} : {courseId, couponCode, useCredits, expectedAmount}});
   let payment;
   if (window.MissionSelectionPayments) {
     onOpen();
@@ -71,8 +73,8 @@ export async function payWithRazorpay({ctx, courseId, couponCode, useCredits, ex
     payment = await openWebCheckout(order, {onFailed});
   }
   try {
-    return await api('/verify-payment', {ctx, auth: true, method: 'POST', json: payment});
+    return await api(verifyPath, {ctx, auth: true, method: 'POST', json: payment});
   } catch (error) {
-    throw new Error(`${error.message} Your payment ID is ${payment.razorpay_payment_id}; contact support if the course is not unlocked.`);
+    throw new Error(`${error.message} Your payment ID is ${payment.razorpay_payment_id}; contact support if the ${ebookId ? 'e-book' : 'course'} is not unlocked.`);
   }
 }

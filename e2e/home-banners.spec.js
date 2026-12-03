@@ -31,7 +31,9 @@ for (const width of [390, 1280]) {
       const rows = (await (await request.get('/api/home-banners')).json()).images;
       uploaded = rows.find(image => image.title === title);
       expect(uploaded).toBeTruthy();
+      expect(rows.map(image => image.id)).toEqual([uploaded.id, ...original.map(image => image.id)]);
       await expect(list.locator('article')).toHaveCount(original.length + 1);
+      await expect(list.locator('article').first().getByRole('img', {name: title, exact: true})).toBeVisible();
       await page.reload();
       await page.getByRole('button', {name: /^Home Banners /}).click();
       await expect(list.getByRole('img', {name: title, exact: true})).toBeVisible();
@@ -39,7 +41,8 @@ for (const width of [390, 1280]) {
       await page.locator('#nav').getByRole('link', {name: 'Home', exact: true}).click();
       const carousel = page.getByRole('region', {name: 'Home banners'});
       await expect(carousel.locator('.home-banner-slide')).toHaveCount(original.length + 1);
-      await page.getByRole('button', {name: `Show banner ${rows.length} of ${rows.length}: ${title}`}).click();
+      await expect(carousel.locator('.home-banner-slide').first().getByRole('img', {name: title, exact: true})).toBeVisible();
+      await expect(page.getByRole('button', {name: `Show banner 1 of ${rows.length}: ${title}`})).toHaveAttribute('aria-current', 'true');
       const preview = carousel.getByRole('img', {name: title, exact: true});
       await expect.poll(() => preview.evaluate(image => image.complete && image.naturalWidth === 1600 &&
         image.naturalHeight === 900)).toBe(true);
