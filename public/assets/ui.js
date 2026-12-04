@@ -4,7 +4,9 @@ export function el(tag, attrs = {}, ...children) {
     if (value !== null && value !== undefined) node.setAttribute(key, value);
   }
   for (const child of children.flat(Infinity)) {
-    if (child !== null && child !== undefined) node.append(child instanceof Node ? child : String(child));
+    if (child === null || child === undefined) continue;
+    if (typeof child === 'string' && ['null', 'undefined'].includes(child.trim().toLowerCase())) continue;
+    node.append(child instanceof Node ? child : String(child));
   }
   return node;
 }
@@ -19,15 +21,15 @@ let backHandler;
 export const setBackHandler = handler => { backHandler = handler; };
 let paymentDialogCount = 0;
 export function createPaymentDialog() {
-  const titleId = `payment-options-title-${++paymentDialogCount}`;
+  const titleId = `payment-checkout-title-${++paymentDialogCount}`;
   const target = el('div', {class: 'course-payment-target'});
   const close = button('', 'secondary course-payment-close');
   close.append(icon('close', 'line-icon'));
-  close.setAttribute('aria-label', 'Close payment options');
-  close.title = 'Close payment options';
+  close.setAttribute('aria-label', 'Close checkout');
+  close.title = 'Close checkout';
   const dialog = el('dialog', {class: 'course-payment-dialog', 'aria-labelledby': titleId},
     el('div', {class: 'course-payment-dialog-header'},
-      el('h2', {id: titleId}, 'Payment Options'), close), target);
+      el('h2', {id: titleId}, 'Complete payment'), close), target);
   close.addEventListener('click', () => {
     if (window.__missionPaymentInProgress) return;
     dialog.close();

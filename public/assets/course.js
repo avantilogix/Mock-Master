@@ -88,7 +88,32 @@ function courseSlider(courses, slides, {label, dotName, className}) {
     event.preventDefault();
     go(position + (event.key === 'ArrowRight' ? 1 : -1));
   });
+  let rotationTimer = null;
+  const stopRotation = () => {
+    if (rotationTimer) window.clearInterval(rotationTimer);
+    rotationTimer = null;
+  };
+  const startRotation = () => {
+    stopRotation();
+    if (courses.length < 2 || document.hidden) return;
+    rotationTimer = window.setInterval(() => {
+      if (!document.hidden) go((position + 1) % courses.length);
+    }, 1500);
+  };
+  if (className === 'home-cover-slider') {
+    track.addEventListener('mouseenter', stopRotation);
+    track.addEventListener('mouseleave', startRotation);
+    track.addEventListener('focusin', stopRotation);
+    track.addEventListener('focusout', event => {
+      if (!track.contains(event.relatedTarget)) startRotation();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopRotation();
+      else startRotation();
+    });
+  }
   update(0);
+  startRotation();
   return el('div', {class: `home-slider-frame ${className}${courses.length > 1 ? ' has-dots' : ''}`},
     track, courses.length > 1 ? dotList : null);
 }
@@ -1199,7 +1224,8 @@ export function showCourseDiscussion(main, ctx, id) {
 
 function showManualPayment(target, ctx, session, course, path, action) {
   loadInto(target, ctx, async () => {
-    const {amount, credits = 0, order, onlinePayment = false} = await api(`${path}/payment`, {ctx, auth: true});
+    const {amount, credits = 0, order, onlinePayment = false, couponAvailable = false} =
+      await api(`${path}/payment`, {ctx, auth: true});
     if (order?.status === 'pending') {
       const refresh = button('Check Approval Status', 'secondary');
       const feedback = status();
@@ -1219,38 +1245,33 @@ function showManualPayment(target, ctx, session, course, path, action) {
     let quote = {amount, originalAmount: amount, discountAmount: 0, creditsUsed: 0, couponCode: ''};
     const useCredits = el('input', {type: 'checkbox'});
     const creditPanel = credits > 0 ? el('label', {class: 'credit-option'},
-      useCredits, el('span', {}, `Use available credits: ₹${credits}`)) : null;
+      useCredits, el('span', {}, `Use ${credits} available credit${credits === 1 ? '' : 's'}`)) : null;
     const submit = button('Complete Purchase', null, 'submit');
     submit.hidden = true;
     const feedback = status();
     const amountMessage = el('p', {class: 'due-amount'});
-    const payTitle = el('h2', {}, `Pay ${priceText(amount)}`);
     const breakdown = el('dl', {class: 'coupon-totals', 'aria-live': 'polite'});
     const coupon = el('input', {maxlength: '30', autocomplete: 'off', placeholder: 'Enter coupon code', 'aria-label': 'Coupon code'});
     const apply = button('Apply', 'secondary');
-    const remove = button('Remove coupon', 'secondary');
+    const remove = button('Remove', 'secondary');
     remove.hidden = true;
     const couponFeedback = status();
-    const couponPanel = el('section', {class: 'checkout-coupon', 'aria-label': 'Course coupon'},
-      el('strong', {}, 'Have a coupon?'),
-      el('p', {class: 'muted'}, 'Unlock a little extra savings on your next step.'),
-      el('div', {class: 'coupon-entry'}, coupon, apply), remove, couponFeedback,
-      el('small', {class: 'muted'}, 'One use per student. Availability is confirmed again when you pay.'));
-    const onlineButton = button('Pay online', null, 'button');
+    const couponPanel = el('section', {class: 'checkout-coupon', 'aria-label': 'Coupon'},
+      el('strong', {}, 'Have a coupon code?'), el('div', {class: 'coupon-entry'}, coupon, apply), remove, couponFeedback);
+    const onlineButton = button('Make payment', null, 'button');
     const onlineFeedback = status();
-    const onlineText = el('p', {class: 'muted'});
-    const onlinePanel = el('section', {class: 'checkout-coupon online-payment', 'aria-label': 'Pay online'},
-      el('strong', {}, 'Pay online with Razorpay'), onlineText, onlineButton, onlineFeedback);
+    const onlinePanel = el('section', {class: 'checkout-payment online-payment', 'aria-label': 'Payment'},
+      el('div', {class: 'payment-method-note'},
+        el('strong', {}, 'Secure online payment'),
+        el('p', {class: 'muted'}, 'Pay with UPI, card, net banking or wallet through Razorpay.')),
+      onlineButton, onlineFeedback);
     const syncOnlinePayment = () => {
       const payable = onlinePayment && quote.amount >= 100;
       onlinePanel.hidden = quote.amount === 0;
       onlineButton.hidden = !payable;
-      onlineText.textContent = payable ?
-        'Cards, UPI, net banking and wallets. Your course unlocks as soon as the payment is confirmed.' :
-        'Online payment is not available right now. Please try again later.';
-      onlineButton.textContent = `Pay ${priceText(quote.amount)} online`;
+      onlineButton.textContent = `Make payment · ${priceText(quote.amount)}`;
+      submit.textContent = quote.amount === 0 ? 'Complete Purchase' : 'Complete Purchase';
     };
-    syncOnlinePayment();
     onlineButton.addEventListener('click', () => run(onlineButton, onlineFeedback, async () => {
       if (quoting || !quoteValid) throw new Error('Apply or remove the coupon to confirm the amount before paying.');
       // A native modal dialog renders above Razorpay's overlay, so hide it while Checkout is open.
@@ -1261,6 +1282,10 @@ function showManualPayment(target, ctx, session, course, path, action) {
           onFailed: message => say(onlineFeedback, message, true)});
       } catch (error) {
         if (dialog && !dialog.open && dialog.isConnected) dialog.showModal();
+        if (error.code === 'payment-cancelled') {
+          say(onlineFeedback, 'Payment cancelled. No amount was charged.');
+          return;
+        }
         throw error;
       }
       await action.refreshProfile(session);
@@ -1269,7 +1294,6 @@ function showManualPayment(target, ctx, session, course, path, action) {
     const updateAmount = () => {
       const due = quote.amount;
       amountMessage.textContent = `Amount to pay: ${priceText(due)}`;
-      payTitle.textContent = `Pay ${priceText(due)}`;
       syncOnlinePayment();
       breakdown.replaceChildren(el('dt', {}, 'Course price'), el('dd', {}, priceText(quote.originalAmount)),
         el('dt', {}, quote.couponCode ? `Coupon · ${quote.couponCode}` : 'Coupon savings'),
@@ -1307,7 +1331,7 @@ function showManualPayment(target, ctx, session, course, path, action) {
     remove.addEventListener('click', () => run(remove, couponFeedback, () => refreshQuote(''), 'Removing…'));
     useCredits.addEventListener('change', () => run(useCredits, couponFeedback,
       () => refreshQuote(quote.couponCode), 'Updating…'));
-    const form = el('form', {class: 'payment-proof'}, creditPanel, breakdown, amountMessage, submit, feedback);
+    const form = el('form', {class: 'payment-proof'}, creditPanel, submit, feedback);
     bindForm(form, submit, feedback, async () => {
       if (quoting || !quoteValid) throw new Error('Apply or remove the coupon to confirm the amount before continuing.');
       const result = await api(`${path}/payment`, {ctx, auth: true, method: 'POST',
@@ -1320,15 +1344,14 @@ function showManualPayment(target, ctx, session, course, path, action) {
       showManualPayment(target, ctx, session, course, path, action);
     }, 'Completing purchase…');
     target.replaceChildren(el('div', {class: 'manual-payment'},
-      el('div', {class: 'payment-steps'}, el('span', {}, '1'),
-        el('div', {}, payTitle,
-          !order ? el('p', {class: 'muted'}, 'Not Purchased') : null,
-          el('p', {class: 'muted'}, 'Pay securely online with Razorpay.'),
-          order?.status === 'rejected' ? el('div', {class: 'rejection', role: 'alert'},
-            el('strong', {}, 'Previous payment not approved'),
-            el('p', {}, order.reviewNote || 'Please pay again to continue.')) : null)),
+      order?.status === 'rejected' ? el('div', {class: 'rejection', role: 'alert'},
+        el('strong', {}, 'Previous payment not approved'),
+        el('p', {}, order.reviewNote || 'Please choose a payment method below.')) : null,
+      el('section', {class: 'checkout-summary', 'aria-label': 'Payment summary'},
+        el('p', {class: 'checkout-course-name'}, course.title),
+        el('h2', {}, 'Payment summary'), breakdown, amountMessage),
       couponPanel,
-      el('div', {class: 'payment-form-panel'}, el('span', {}, '2'), el('div', {}, el('h3', {}, 'Order Summary'), form)),
+      form,
       onlinePanel));
     syncOnlinePayment();
     await refreshQuote('');

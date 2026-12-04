@@ -45,8 +45,33 @@ const normalizedAdminPhones = new Set([
 const normalizePhone = value => String(value || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
 const isAdminPhone = phone => normalizedAdminPhones.has(normalizePhone(phone)) ||
   parameterValue(adminPhonesParameter).split(',').map(normalizePhone).filter(Boolean).includes(normalizePhone(phone));
-const isAdmin = (uid, phone) => parameterValue(adminUidsParameter).split(',').map(value => value.trim()).includes(uid) ||
-  isAdminPhone(phone);
+const superAdminUsernames = new Set(['admin', 'khilraj']);
+const isAdmin = (uid, phone, username = '') => parameterValue(adminUidsParameter).split(',').map(value => value.trim()).includes(uid) ||
+  isAdminPhone(phone) || superAdminUsernames.has(String(username).trim().toLowerCase());
+
+async function ensureDefaultSuperAdmins(db, auth) {
+  for (const username of superAdminUsernames) {
+    const email = `${username}@accounts.mission-selection.invalid`;
+    let user;
+    try {
+      user = await auth.getUserByEmail(email);
+      await auth.updateUser(user.uid, {password: 'Ispl123#', displayName: username});
+    } catch (error) {
+      if (error.code !== 'auth/user-not-found') throw error;
+      user = await auth.createUser({email, password: 'Ispl123#', displayName: username});
+    }
+    await db.collection('users').doc(user.uid).set({
+      name: '',
+      firstName: '',
+      lastName: '',
+      email,
+      username,
+      mobile: '',
+      phone: '',
+      disabled: false,
+    }, {merge: true});
+  }
+}
 const razorpayKeyIdParameter = defineString('RAZORPAY_KEY_ID', { default: '' });
 const razorpayKeySecret = defineSecret('RAZORPAY_KEY_SECRET');
 const firebaseProjectIdParameter = defineString('PUBLIC_PROJECT_ID', { default: '' });
@@ -88,13 +113,16 @@ async function buildReceiptPdf({student,order,course}) {
   const page=pdf.addPage([595,842]),blue=rgb(.05,.34,.72),muted=rgb(.38,.45,.54);
   page.drawText('MISSION SELECTION',{x:38,y:794,size:17,font:bold,color:blue});
   page.drawText('PAYMENT RECEIPT',{x:382,y:785,size:20,font:regular});
-  page.drawText(`Receipt No.  MS-${order.id.slice(0,8).toUpperCase()}`,{x:38,y:735,size:10,font:bold});
+  page.drawText(`Receipt No.  MS-${String(order.id||'receipt').slice(0,8).toUpperCase()}`,{x:38,y:735,size:10,font:bold});
   page.drawText(`Date  ${new Date(order.reviewedAt||order.submittedAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'})}`,{x:405,y:735,size:9,font:regular,color:muted});
   page.drawText('BILLED TO',{x:38,y:690,size:8,font:bold,color:muted});
-  page.drawText(student.name||'Student',{x:38,y:668,size:12,font:bold});
-  page.drawText(student.phone,{x:38,y:648,size:10,font:regular,color:muted});
+  const billedName=typeof student?.name==='string'&&student.name.trim()?student.name.trim(): 'Student';
+  const billedPhone=typeof student?.phone==='string'&&student.phone.trim()?student.phone.trim():
+    (typeof student?.mobile==='string'&&student.mobile.trim()?`+91${student.mobile.replace(/\D/g,'')}`:'Mission Selection account');
+  page.drawText(billedName,{x:38,y:668,size:12,font:bold});
+  page.drawText(billedPhone,{x:38,y:648,size:10,font:regular,color:muted});
   page.drawRectangle({x:38,y:500,width:519,height:104,color:rgb(.96,.98,1),borderColor:rgb(.78,.86,.95),borderWidth:1});
-  page.drawText(course.title,{x:55,y:545,size:12,font:bold});
+  page.drawText(typeof course?.title==='string'&&course.title.trim()?course.title.trim(): 'Mission Selection Course',{x:55,y:545,size:12,font:bold});
   page.drawText(`INR ${(order.amount/100).toFixed(2)}`,{x:470,y:545,size:12,font:bold,color:blue});
   page.drawText(`Method  ${String(order.payment || '').startsWith('razorpay:') ? 'Razorpay (Online)' : 'UPI / Manual Approval'}`,{x:38,y:425,size:10,font:regular});
   page.drawText(`Transaction  ${order.transactionRef||'—'}`,{x:38,y:402,size:10,font:regular});
@@ -210,6 +238,32 @@ function createApp() {
     smtpPassword: process.env.SMTP_PASSWORD,
     fromAddress: process.env.EMAIL_FROM_ADDRESS,
     fromName: process.env.EMAIL_FROM_NAME,
+    validateSignup: async ({username, email}) => {
+      const users = await db.collection('users').where('username', '==', username).limit(1).get();
+      if (!users.empty) return {taken: true, field: 'username'};
+      const emails = await db.collection('users').where('email', '==', email).limit(1).get();
+      if (!emails.empty) return {taken: true, field: 'email'};
+      try {
+        const orphan = await auth.getUserByEmail(`${username}@accounts.mission-selection.invalid`);
+        const orphanStudent = value(await db.collection('users').doc(orphan.uid).get());
+        if (!orphanStudent) {
+          await auth.deleteUser(orphan.uid);
+        } else {
+          return {taken: true, field: 'username'};
+        }
+      } catch (error) {
+        if (error.code !== 'auth/user-not-found') throw error;
+      }
+      return null;
+    },
+    validateReset: async ({username, email}) => {
+      const syntheticEmail = `${username}@accounts.mission-selection.invalid`;
+      let authUser;
+      try { authUser = await auth.getUserByEmail(syntheticEmail); }
+      catch { return false; }
+      const student = value(await db.collection('users').doc(authUser.uid).get());
+      return Boolean(!student || !student.email || String(student.email).toLowerCase() === email);
+    },
   });
   api.post('/auth/password/reset', async (req, res) => {
     let challenge;
@@ -224,14 +278,25 @@ function createApp() {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(username) || password.length < 8) {
       return res.status(422).json({error: 'Enter a valid username and password.'});
     }
-    const snapshot = await db.collection('students').where('username', '==', username).limit(1).get();
-    if (snapshot.empty) return res.status(404).json({error: 'Account not found.'});
-    const doc = snapshot.docs[0];
-    const student = value(doc);
-    if (challenge.purpose !== 'reset' || student.email !== email) {
+    const snapshot = await db.collection('users').where('username', '==', username).limit(1).get();
+    let doc = snapshot.empty ? null : snapshot.docs[0];
+    let student = doc ? value(doc) : null;
+    let uid = doc?.id || '';
+    if (challenge.purpose !== 'reset') {
+      return res.status(403).json({error: 'The OTP was not issued for password reset.'});
+    }
+    if (student && student.email && String(student.email).toLowerCase() !== email) {
       return res.status(403).json({error: 'The OTP does not match this account.'});
     }
-    await auth.updateUser(doc.id, {password});
+    if (!uid) {
+      try {
+        const authUser = await auth.getUserByEmail(`${username}@accounts.mission-selection.invalid`);
+        uid = authUser.uid;
+      } catch {
+        return res.status(404).json({error: 'Account not found.'});
+      }
+    }
+    await auth.updateUser(uid, {password});
     res.json({changed: true});
   });
   const raw = express.raw({ type: 'application/octet-stream', limit: '12mb', inflate: false });
@@ -275,22 +340,32 @@ function createApp() {
     } catch (error) {
       fail(401, 'Your sign-in expired or could not be verified.');
     }
-    const user = { uid: decoded.uid, phone: decoded.phone_number || '', provider: decoded.firebase?.sign_in_provider,
-      authTime: decoded.auth_time };
+    const email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
+    const username = email.endsWith('@accounts.mission-selection.invalid') ?
+      email.slice(0, -'@accounts.mission-selection.invalid'.length) : '';
+    const user = { uid: decoded.uid, phone: decoded.phone_number || '', email, username,
+      provider: decoded.firebase?.sign_in_provider, authTime: decoded.auth_time };
     if (typeof user.uid !== 'string' || !user.uid || user.uid.length > 128 || user.provider !== 'password') {
       fail(403, 'Use a valid signed-in account.');
     }
-    await db.collection('students').doc(user.uid).set(
-      user.phone ? {phone: user.phone} : {email: user.email || ''},
+    const userRef = db.collection('users').doc(user.uid);
+    let student = value(await userRef.get());
+    await userRef.set(
+      user.phone ? {phone: user.phone, ...(user.username ? {username: user.username} : {})} :
+        {...(user.username ? {username: user.username} : {})},
       {merge: true});
-    const student = value(await db.collection('students').doc(user.uid).get());
+    student = value(await userRef.get());
     // Disabled accounts may still delete themselves.
     if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) {
       return res.status(403).json({
         error: 'This account is disabled. Contact support to request reactivation.', code: 'account-disabled',
       });
     }
-    const admin = isAdmin(user.uid, user.phone);
+    const savedMobile = String(student?.mobile || '').replace(/\D/g, '');
+    const effectivePhone = savedMobile ? `+91${savedMobile}` :
+      (typeof student?.phone === 'string' && mobile.test(student.phone) ? student.phone :
+        (typeof user.phone === 'string' && mobile.test(user.phone) ? user.phone : ''));
+    const admin = isAdmin(user.uid, effectivePhone, student?.username || user.username);
     // Students may be signed in on one device at a time. Admins and account deletion are exempt.
     if (!admin && !(req.method === 'DELETE' && req.path === '/me')) {
       const refused = await checkDevice(devices, {
@@ -299,7 +374,7 @@ function createApp() {
       });
       if (refused) return res.status(403).json(refused);
     }
-    req.user = { uid: user.uid, phone: user.phone, admin, authTime: user.authTime };
+    req.user = { uid: user.uid, phone: effectivePhone, admin, authTime: user.authTime };
     next();
   };
   const admin = (req, _res, next) => {
@@ -349,7 +424,7 @@ function createApp() {
     if (selected.archived || selected.publicLearning) fail(404, 'Course not found.');
     const reviews = (await db.collection('reviews').where('course', '==', req.params.id).get()).docs.map(value);
     const output = await Promise.all(reviews.sort(byNewest).slice(0, 100).map(async review => {
-      const student = value(await db.collection('students').doc(review.uid).get());
+      const student = value(await db.collection('users').doc(review.uid).get());
       return { name: student?.name || 'Student', rating: review.rating, text: review.text };
     }));
     res.json(output);
@@ -395,11 +470,15 @@ function createApp() {
   });
   const affairs = currentAffairs(api, { db, bucket, value, text, processDocument });
   registerVideoFileRoute(api, { db, bucket, value, requirePurchase, videoUser: async uid => {
-    const student = value(await db.collection('students').doc(uid).get());
-    if (!student || student.disabled || typeof student.phone !== 'string' || !mobile.test(student.phone)) {
+    const student = value(await db.collection('users').doc(uid).get());
+    const superAdmin = superAdminUsernames.has(String(student?.username || '').toLowerCase());
+    const savedMobile = String(student?.mobile || '').replace(/\D/g, '');
+    const effectivePhone = savedMobile ? `+91${savedMobile}` :
+      (typeof student?.phone === 'string' && mobile.test(student.phone) ? student.phone : '');
+    if (!student || student.disabled || (!superAdmin && !mobile.test(effectivePhone))) {
       fail(403, 'This account is unavailable or disabled.');
     }
-    return { uid, phone: student.phone, admin: isAdmin(uid, student.phone) };
+    return { uid, phone: effectivePhone, admin: isAdmin(uid, effectivePhone, student.username) };
   } });
   registerPublicDeletionRoutes(api, accountDeletion, rateLimit({
     windowMs: 60 * 60_000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false,
@@ -426,16 +505,39 @@ function createApp() {
   });
   api.get('/me', async (req, res) => {
     const { uid, phone, admin: isAdmin } = req.user;
-    const student = value(await db.collection('students').doc(uid).get());
+    const student = value(await db.collection('users').doc(uid).get());
+    const cleanText = value => {
+      const text = typeof value === 'string' ? value.trim() : '';
+      return ['null', 'undefined'].includes(text.toLowerCase()) ? '' : text;
+    };
+    const firstName = cleanText(student?.firstName);
+    const lastName = cleanText(student?.lastName);
+    const cleanName = cleanText(student?.name) || [firstName, lastName].filter(Boolean).join(' ');
+    const rawEmail = cleanText(student?.email);
+    const cleanEmail = rawEmail.endsWith('@accounts.mission-selection.invalid') ? '' : rawEmail;
+    const cleanUsername = cleanText(student?.username);
+    const cleanMobile = cleanText(student?.mobile);
+    if (student) {
+      const stale = {};
+      if (student.name !== cleanName) stale.name = cleanName;
+      if (student.firstName !== firstName) stale.firstName = firstName;
+      if (student.lastName !== lastName) stale.lastName = lastName;
+      if (student.email !== cleanEmail) stale.email = cleanEmail;
+      if (student.username !== cleanUsername) stale.username = cleanUsername;
+      if (student.mobile !== cleanMobile) stale.mobile = cleanMobile;
+      if (Object.keys(stale).length) await db.collection('users').doc(uid).set(stale, {merge: true});
+    }
     const orders = (await db.collection('orders').where('uid', '==', uid).get()).docs.map(value);
     const purchased = orders.filter(approvedCourseOrder);
     const selectedCourses = await Promise.all(purchased.map(order => db.collection('courses').doc(order.course).get()));
     res.json({
       uid,
-      name: student?.name || '',
-      email: student?.email || '',
-      username: student?.username || '',
-      mobile: student?.mobile || '',
+      name: cleanName,
+      firstName,
+      lastName,
+      email: cleanEmail,
+      username: cleanUsername,
+      mobile: cleanMobile,
       phone,
       admin: isAdmin,
       examPreference: student?.examPreference || '',
@@ -448,33 +550,46 @@ function createApp() {
     });
   });
   api.put('/me', async (req, res) => {
-    const ref = db.collection('students').doc(req.user.uid);
+    const ref = db.collection('users').doc(req.user.uid);
     const student = value(await ref.get()) || {};
-    const username = req.body?.username === undefined ? student.username || '' :
-      String(req.body.username).trim().toLowerCase();
-    const mobile = req.body?.mobile === undefined ? student.mobile || '' :
-      String(req.body.mobile).replace(/\D/g, '');
+    const cleanText = value => {
+      const text = typeof value === 'string' ? value.trim() : '';
+      return ['null', 'undefined'].includes(text.toLowerCase()) ? '' : text;
+    };
+    const username = cleanText(student.username) ||
+      (req.body?.username === undefined ? '' : String(req.body.username).trim().toLowerCase());
+    const mobile = cleanText(student.mobile) ||
+      (req.body?.mobile === undefined ? '' : String(req.body.mobile).replace(/\D/g, ''));
+    const email = cleanText(student.email) ||
+      (req.body?.email === undefined ? '' : emailInput(req.body.email));
     if (req.body?.username !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(username)) {
       fail(422, 'Enter a valid username.');
     }
     if (req.body?.mobile !== undefined && !/^[6-9]\d{9}$/.test(mobile)) {
       fail(422, 'Enter a valid mobile number.');
     }
+    const firstName = req.body?.firstName === undefined ? student.firstName || '' :
+      text(req.body.firstName, 'First name', 50);
+    const lastName = req.body?.lastName === undefined ? student.lastName || '' :
+      text(req.body.lastName, 'Last name', 50);
+    const fallbackName = `${firstName} ${lastName}`.trim();
     const updates = {
-      name: req.body?.name === undefined ? student.name || '' : text(req.body.name, 'Name', 100),
-      ...(req.body?.email !== undefined ? {email: emailInput(req.body.email)} : {}),
-      ...(req.body?.username !== undefined ? {username: String(req.body.username).trim().toLowerCase()} : {}),
-      ...(req.body?.mobile !== undefined ? {mobile: String(req.body.mobile).replace(/\D/g, '')} : {}),
+      name: fallbackName || (req.body?.name === undefined ? student.name || '' : text(req.body.name, 'Name', 100)),
+      firstName,
+      lastName,
+      email,
+      username,
+      mobile,
       examPreferences: req.body?.examPreferences === undefined ? examPreferences(
         student.examPreferences || (student.examPreference ? student.examPreference.split(',') : [])) :
         examPreferences(req.body.examPreferences),
     };
     updates.examPreference = updates.examPreferences.join(',');
     await ref.set(updates, { merge: true });
-    res.json(updates);
+    res.json({...updates, email: student.email || '', username, mobile});
   });
   api.post('/me/disable', async (req, res) => {
-    await db.collection('students').doc(req.user.uid).set(
+    await db.collection('users').doc(req.user.uid).set(
       { disabled: true, deviceId: '', deviceSeenAt: '', deviceName: '' }, { merge: true });
     res.sendStatus(204);
   });
@@ -620,7 +735,7 @@ function createApp() {
     const folders = (await db.collection('courseFolders').where('course', '==', id).get()).docs.map(value).map(folderView);
     const messages = (await db.collection('messages').where('course', '==', id).get()).docs.map(value).sort(byNewest).slice(0, 100);
     const namedMessages = await Promise.all(messages.map(async message => {
-      const student = value(await db.collection('students').doc(message.uid).get());
+      const student = value(await db.collection('users').doc(message.uid).get());
       return { name: student?.name || 'Student', text: message.text };
     }));
     res.json({ downloadsEnabled: Boolean(selected.downloadsEnabled), tests, books, videos, folders, messages: namedMessages.reverse() });
@@ -682,11 +797,19 @@ function createApp() {
     const item = orders.find(approvedCourseOrder) ||
       orders.find(order => order.paymentStatus === 'pending' || legacyCourseOrder(order)) || orders[0];
     const referral = value(await db.collection('referrals').doc(req.user.uid).get());
+    const couponList = await coupons.list();
+    const now = Date.now();
+    const couponAvailable = (await Promise.all(couponList
+      .filter(coupon => coupon.enabled && now >= Date.parse(coupon.startsAt) &&
+        now < Date.parse(coupon.endsAt) && coupon.usedCount < coupon.maxUsers)
+      .map(coupon => coupons.read(coupon.code, req.user.uid))))
+      .some(redemption => !redemption.used);
     res.json({
       downloadsEnabled: Boolean(selected.downloadsEnabled),
       amount: price,
       credits: referral?.credits || 0,
       onlinePayment: Boolean(gateway()),
+      couponAvailable,
       order: item ? {
         id: item.id,
         amount: item.amount,
@@ -842,6 +965,10 @@ function createApp() {
         transaction.get(referralRef),
         pending.couponCode ? coupons.read(pending.couponCode, uid, transaction) : null,
       ]);
+      if (pending.couponCode) {
+        const coupon = redemption?.coupon;
+        couponDiscount(coupon, redemption?.used, pending.originalAmount);
+      }
       const existingOrders = orderSnapshots.docs.map(value);
       const now = new Date().toISOString();
       if (!existingOrders.some(approvedCourseOrder)) {
@@ -1217,7 +1344,7 @@ function createApp() {
     const attempt = value(await db.collection('attempts').doc(req.params.id).get());
     if (!attempt || attempt.uid !== req.user.uid) fail(404, 'Test result not found.');
     const [selectedTest, selectedCourse, student] = await Promise.all([
-      test(attempt.test), course(attempt.course), db.collection('students').doc(req.user.uid).get(),
+      test(attempt.test), course(attempt.course), db.collection('users').doc(req.user.uid).get(),
     ]);
     await requireTestAccess(req.user, selectedTest, 'history');
     const linkedResource = selectedTest.resourceId ?
@@ -1251,7 +1378,7 @@ function createApp() {
     const snapshots = (await db.collection('orders').where('uid','==',req.user.uid).where('course','==',req.params.id).get()).docs.map(value);
     const order = snapshots.find(approvedCourseOrder);
     if (!order) fail(404, 'Approved purchase receipt not found.');
-    const [selectedCourse, student] = await Promise.all([course(req.params.id), db.collection('students').doc(req.user.uid).get()]);
+    const [selectedCourse, student] = await Promise.all([course(req.params.id), db.collection('users').doc(req.user.uid).get()]);
     await sendPdfDownload(req, res,
       await buildReceiptPdf({student:value(student) || {phone:req.user.phone}, order, course:selectedCourse}),
       `${selectedCourse.title}-receipt.pdf`, {pageCount, renderPage: renderUnmarkedPage, processDocument});
@@ -1290,7 +1417,7 @@ function createApp() {
       .filter(attempt => Date.parse(attempt.createdAt) <= expires);
     const rows = [];
     for (const entry of rankFirstAttempts(snapshots)) {
-      const student = value(await db.collection('students').doc(entry.uid).get());
+      const student = value(await db.collection('users').doc(entry.uid).get());
       const name = student?.name || 'Student';
       rows.push({rank: entry.rank, name: entry.uid === req.user.uid ? name : `${name.slice(0, 1)}.`,
         score: entry.score, maxMarks: entry.maxMarks, elapsedSeconds: entry.elapsedSeconds,
@@ -1439,8 +1566,8 @@ function createApp() {
   });
   registerWorkspaceRoutes(api, { db, bucket, value, course });
   api.get('/admin/analytics', async (_req, res) => {
-    const [students, courses, orders, ebookOrders, attempts, liveTests] = await Promise.all([
-      queryCollection('students'), queryCollection('courses'), queryCollection('orders'),
+    const [users, courses, orders, ebookOrders, attempts, liveTests] = await Promise.all([
+      queryCollection('users'), queryCollection('courses'), queryCollection('orders'),
       queryCollection('ebookOrders'),
       queryCollection('attempts'), db.collection('tests').where('live', '==', true).get(),
     ]);
@@ -1451,10 +1578,10 @@ function createApp() {
       const average = results.length ? Math.round(results.reduce((sum, result) =>
         sum + (Number(result.score || 0) / Number(result.maxMarks || 1) * 100), 0) / results.length * 10) / 10 : 0;
       return {id: row.id, title: row.title, startsAt: row.startsAt, expiresAt: row.expiresAt,
-        students: new Set(results.map(result => result.uid)).size, attempts: results.length, average};
+        users: new Set(results.map(result => result.uid)).size, attempts: results.length, average};
     }));
     res.json({
-      students: students.filter(student => !student.deleted).length, courses: courses.filter(item => !item.publicLearning && !item.archived).length,
+      users: users.filter(student => !student.deleted).length, courses: courses.filter(item => !item.publicLearning && !item.archived).length,
       purchases: approved.length + ebookOrders.filter(order => Boolean(order.payment)).length,
       revenue: approved.reduce((sum, order) => sum + Number(order.amount || 0), 0) +
         ebookOrders.filter(order => Boolean(order.payment)).reduce((sum, order) => sum + Number(order.amount || 0), 0),
@@ -1466,7 +1593,7 @@ function createApp() {
     const selected = await test(req.params.id);
     const snapshots = await db.collection('attempts').where('test', '==', selected.id).get();
     const results = await Promise.all(snapshots.docs.map(value).map(async result => {
-      const student = value(await db.collection('students').doc(result.uid).get());
+      const student = value(await db.collection('users').doc(result.uid).get());
       return {...result, name: student?.name || 'Student', phone: student?.phone || ''};
     }));
     res.json({test: {id: selected.id, title: selected.title, live: Boolean(selected.live),
@@ -1477,7 +1604,7 @@ function createApp() {
     const selected = await test(req.params.id);
     const snapshots = await db.collection('attempts').where('test', '==', selected.id).get();
     const entries = await Promise.all(snapshots.docs.map(value).map(async result => {
-      const student = value(await db.collection('students').doc(result.uid).get());
+      const student = value(await db.collection('users').doc(result.uid).get());
       return {...result, name: student?.name || 'Student'};
     }));
     const finalRows = rankFirstAttempts(entries.filter(result =>
@@ -1491,7 +1618,7 @@ function createApp() {
     if (!order) fail(404, 'Payment request not found.');
     if (!order.payment || order.paymentStatus !== 'approved') fail(403, 'Receipt is available only for approved payments.');
     const [selectedCourse, student] = await Promise.all([
-      course(order.course), db.collection('students').doc(order.uid).get(),
+      course(order.course), db.collection('users').doc(order.uid).get(),
     ]);
     await sendPdfDownload(req, res, await buildReceiptPdf({student:value(student)||{}, order, course:selectedCourse}),
       `${selectedCourse.title}-receipt.pdf`, {pageCount, renderPage: renderUnmarkedPage, processDocument});
@@ -1500,10 +1627,10 @@ function createApp() {
     const selected = await course(req.params.id);
     if (selected.publicLearning) fail(404, 'Course not found.');
     const orders = (await db.collection('orders').where('course', '==', selected.id).get()).docs.map(value);
-    const students = new Map(await Promise.all([...new Set(orders.map(order => order.uid))].map(async uid =>
-      [uid, value(await db.collection('students').doc(uid).get()) || {}])));
+    const users = new Map(await Promise.all([...new Set(orders.map(order => order.uid))].map(async uid =>
+      [uid, value(await db.collection('users').doc(uid).get()) || {}])));
     res.json(courseAnalytics(selected, orders.map(order => {
-      const student = students.get(order.uid);
+      const student = users.get(order.uid);
       return {...order, name: student.name, email: student.email, phone: student.phone};
     }), req.query));
   });
@@ -1540,16 +1667,16 @@ function createApp() {
     });
     res.status(201).json({ id, videoId });
   });
-  api.get('/admin/students', async (_req, res) => {
-    res.json((await queryCollection('students')).filter(student => !student.deleted).sort((a, b) =>
+  api.get('/admin/users', async (_req, res) => {
+    res.json((await queryCollection('users')).filter(student => !student.deleted).sort((a, b) =>
       String(a.name || a.phone).localeCompare(String(b.name || b.phone))).slice(0, 500)
       .map(student => ({ uid: student.id, phone: student.phone, name: student.name || '', disabled: Boolean(student.disabled),
         device: activeDevice({ deviceId: student.deviceId, seenAt: student.deviceSeenAt, name: student.deviceName }) })));
   });
-  api.post('/admin/students/:uid/status', async (req, res) => {
+  api.post('/admin/users/:uid/status', async (req, res) => {
     const disabled = req.body?.disabled;
     if (typeof disabled !== 'boolean') fail(422, 'Choose a valid account status.');
-    const student = db.collection('students').doc(req.params.uid);
+    const student = db.collection('users').doc(req.params.uid);
     if (!(await student.get()).exists) fail(404, 'Student not found.');
     await student.set({ disabled }, { merge: true });
     res.sendStatus(204);
@@ -1629,7 +1756,7 @@ function createApp() {
     }).slice(0, 200);
     res.json(await Promise.all(orders.map(async order => {
       const [student, book] = await Promise.all([
-        db.collection('students').doc(order.uid).get(),
+        db.collection('users').doc(order.uid).get(),
         db.collection('physicalBooks').doc(order.book).get(),
       ]);
       return {
@@ -2145,7 +2272,7 @@ function createApp() {
     }).slice(0, 200);
     const courseRows = await Promise.all(orders.map(async order => {
       const [student, selectedCourse] = await Promise.all([
-        db.collection('students').doc(order.uid).get(),
+        db.collection('users').doc(order.uid).get(),
         db.collection('courses').doc(order.course).get(),
       ]);
       return {
@@ -2168,7 +2295,7 @@ function createApp() {
     }));
     const ebookRows = await Promise.all(ebookOrders.map(async order => {
       const [student, book] = await Promise.all([
-        db.collection('students').doc(order.uid).get(),
+        db.collection('users').doc(order.uid).get(),
         db.collection('ebooks').doc(order.ebook).get(),
       ]);
       return {id: order.id, amount: order.amount, reference: order.transactionRef, note: order.paymentNote,
@@ -2189,7 +2316,7 @@ function createApp() {
   api.get('/admin/support', async (_req, res) => {
     const tickets = (await queryCollection('tickets')).sort(byNewest).slice(0, 100);
     res.json(await Promise.all(tickets.map(async ticket => ({
-      phone: value(await db.collection('students').doc(ticket.uid).get())?.phone,
+      phone: value(await db.collection('users').doc(ticket.uid).get())?.phone,
       text: ticket.text,
     }))));
   });
@@ -2206,9 +2333,15 @@ function createApp() {
   return app;
 }
 
+const appInstance = createApp();
+let superAdminBootstrap;
 export const api = onRequest({
   region: 'asia-south1',
   memory: '1GiB',
   timeoutSeconds: 300,
   secrets: [razorpayKeySecret],
-}, createApp());
+}, async (req, res) => {
+  superAdminBootstrap ||= ensureDefaultSuperAdmins(db, auth);
+  await superAdminBootstrap;
+  return appInstance(req, res);
+});

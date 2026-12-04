@@ -1,4 +1,5 @@
 import {bindForm, button, el, field, heading, say, status} from './ui.js?v=email-auth-v1';
+import {examPreferenceField} from './exam-preferences.js';
 import {requireLoginConnection} from './connection.js';
 import {api} from './services.js';
 
@@ -14,7 +15,7 @@ export function authError(error) {
     'auth/network-request-failed': 'Check your connection and try again.',
     'auth/too-many-requests': 'Too many attempts. Wait a while and try again.',
   };
-  return new Error(messages[error.code] || error.message || 'Could not complete the request.');
+  return new Error(messages[error.code] || 'Could not complete the request. Please try again.');
 }
 
 export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow = {}) {
@@ -55,8 +56,8 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     const password = el('input', {type: 'password', autocomplete: 'current-password', required: '', minlength: '8', maxlength: '128'});
     const feedback = status();
     const submit = button('Sign In', null, 'submit');
-    const forgot = button('Forgot Password?', 'secondary');
-    const signUp = button('Sign Up', 'secondary');
+    const forgot = button('Forgot Password', 'secondary');
+    const signUp = button('Register Yourself', 'secondary');
     const form = el('form', {},
       field('Username', username),
       field('Password', password),
@@ -81,7 +82,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
         authFlow.cancel?.();
         throw authError(error);
       }
-    }, 'Signing in…');
+    }, '');
   }
 
   function showSignUp() {
@@ -97,13 +98,19 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
       pattern: '[A-Za-z0-9][A-Za-z0-9._-]{2,29}'});
     const password = el('input', {type: 'password', autocomplete: 'new-password', required: '', minlength: '8', maxlength: '128'});
     const confirm = el('input', {type: 'password', autocomplete: 'new-password', required: '', minlength: '8', maxlength: '128'});
+    const exams = examPreferenceField([]);
     const feedback = status();
     const submit = button('Send OTP', null, 'submit');
     const back = button('Back to Sign In', 'secondary');
     const form = el('form', {},
       field('First Name', firstName), field('Last Name', lastName), field('Mobile Number', mobile),
       field('Email ID', email), field('Username', username), field('Password', password),
-      field('Confirm Password', confirm), el('div', {class: 'actions'}, submit, back), feedback);
+      field('Confirm Password', confirm),
+      el('fieldset', {class: 'signup-target-exams'},
+        el('legend', {}, 'Target Exams'),
+        exams.node,
+        el('small', {class: 'muted'}, 'Choose one or multiple exams to personalize your preparation.')),
+      el('div', {class: 'actions'}, submit, back), feedback);
     section.replaceChildren(form);
     back.addEventListener('click', () => showLogin(true));
     firstName.focus();
@@ -111,13 +118,15 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
       if (!/^[6-9]\d{9}$/.test(mobile.value.replace(/\D/g, ''))) throw new Error('Enter a 10-digit Indian mobile number.');
       if (!USERNAME_PATTERN.test(username.value.trim())) throw new Error('Use 3–30 letters, numbers, dots, underscores, or hyphens for your username.');
       if (password.value !== confirm.value) throw new Error('The passwords do not match.');
+      const selectedExams = exams.value();
+      if (!selectedExams.length) throw new Error('Choose at least one target exam.');
       await requireLoginConnection();
       const result = await api('/auth/email-otp/send', {ctx, method: 'POST',
         json: {email: email.value.trim().toLowerCase(), purpose: 'signup', username: username.value.trim().toLowerCase()}});
       showOtp('signup', result.challengeId, {
         firstName: firstName.value.trim(), lastName: lastName.value.trim(),
         mobile: mobile.value.replace(/\D/g, ''), email: email.value.trim().toLowerCase(),
-        username: username.value.trim().toLowerCase(), password: password.value,
+        username: username.value.trim().toLowerCase(), password: password.value, examPreferences: selectedExams,
       });
     }, 'Sending OTP…');
   }
@@ -160,12 +169,21 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
       await requireLoginConnection();
       await api('/auth/email-otp/verify', {ctx, method: 'POST', json: {challengeId, code: code.value}});
       if (mode === 'signup') {
-        const result = await sdk.createUserWithEmailAndPassword(auth, usernameEmail(account.username), account.password);
-        await sdk.updateProfile(result.user, {displayName: `${account.firstName} ${account.lastName}`.trim()});
-        await api('/me', {ctx: {...ctx, user: result.user}, auth: true, method: 'PUT',
-          json: {name: `${account.firstName} ${account.lastName}`.trim(), email: account.email,
-            mobile: account.mobile, username: account.username}});
-        authFlow.complete?.(result.user);
+        try {
+          const result = await sdk.createUserWithEmailAndPassword(auth, usernameEmail(account.username), account.password);
+          await sdk.updateProfile(result.user, {displayName: `${account.firstName} ${account.lastName}`.trim()});
+          await api('/me', {ctx: {...ctx, user: result.user}, auth: true, method: 'PUT',
+            json: {name: `${account.firstName} ${account.lastName}`.trim(), email: account.email,
+              firstName: account.firstName, lastName: account.lastName,
+              mobile: account.mobile, username: account.username,
+              examPreferences: account.examPreferences}});
+          authFlow.complete?.(result.user);
+        } catch (error) {
+          if (error.code === 'auth/email-already-in-use') {
+            throw new Error('This username or email could not be registered again. Please edit the details or use Forgot Password.');
+          }
+          throw authError(error);
+        }
       } else {
         showResetPassword(challengeId, account);
       }

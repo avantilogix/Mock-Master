@@ -12,6 +12,7 @@ const nav = document.querySelector('#nav');
 const notice = document.querySelector('#notice');
 const offlineArea = document.querySelector('#offline-area');
 const notificationLink = document.querySelector('.header-notifications');
+const headerSignOut = document.querySelector('.header-signout');
 const headerPage = document.querySelector('.header-page');
 const headerBack = headerPage.querySelector('.header-page-back');
 const headerTitle = headerPage.querySelector('.header-page-title');
@@ -83,6 +84,7 @@ let phoneLoginPending = false;
 let disabledAccountNotice = false;
 let activeHash;
 let examNavigationGuard;
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
 function guardExamNavigation(guard) {
   examNavigationGuard = guard;
@@ -168,8 +170,27 @@ function setSession(user) {
     session = current;
     initializeProfile(current);
   }
+  if (headerSignOut) headerSignOut.hidden = !user;
   render(true);
 }
+
+async function signOutAccount() {
+  if (signingOut) return;
+  signingOut = true;
+  const leaving = session;
+  setSession(null);
+  try {
+    if (leaving) await releaseDevice(leaving);
+    await firebase.sdk.signOut(firebase.auth);
+    notice.textContent = 'Signed out.';
+  } catch {
+    setSession(firebase.auth.currentUser);
+    notice.textContent = 'Could not sign out. Please try again.';
+  } finally {
+    signingOut = false;
+  }
+}
+headerSignOut?.addEventListener('click', signOutAccount);
 
 function completePhoneLogin(user) {
   phoneLoginPending = false;
@@ -267,28 +288,9 @@ function profileUnavailable() {
 }
 
 function showProfile(ctx, socialFooter) {
-  const phone = ctx.user.phoneNumber || session.me?.phone;
   const feedback = status();
   const accountFeedback = status();
   const passwordFeedback = status();
-  const signOut = button('Sign Out', 'secondary');
-  signOut.addEventListener('click', async () => {
-    if (signingOut) return;
-    signingOut = true;
-    const leaving = session;
-    setSession(null);
-    try {
-      if (leaving) await releaseDevice(leaving);
-      await firebase.sdk.signOut(firebase.auth);
-      notice.textContent = 'Signed out.';
-    } catch {
-      setSession(firebase.auth.currentUser);
-      notice.textContent = 'Could not sign out. Please try again.';
-    } finally {
-      signingOut = false;
-      if (firebase.auth.currentUser !== (session?.user ?? null)) setSession(firebase.auth.currentUser);
-    }
-  });
   const disable = button('Disable My Account', 'danger secondary');
   const disableFeedback = status();
   const cancelDisable = button('Cancel', 'secondary');
@@ -337,16 +339,38 @@ function showProfile(ctx, socialFooter) {
     main.append(panel('Display Name', profileUnavailable()));
     return;
   }
-  const input = el('input', {required: '', autocomplete: 'name', maxlength: '100'});
-  input.value = session.me.name || '';
-  const email = el('input', {type: 'email', autocomplete: 'email', maxlength: '254', value: session.me.email || ''});
+  const splitName = () => {
+    if (session.me.firstName || session.me.lastName) {
+      return {first: session.me.firstName || '', last: session.me.lastName || ''};
+    }
+    const name = String(session.me.name || '').trim();
+    const parts = name.split(/\s+/);
+    return {first: parts.shift() || '', last: parts.join(' ')};
+  };
+  const initialName = splitName();
+  const firstName = el('input', {required: '', autocomplete: 'given-name', maxlength: '50', value: initialName.first});
+  const lastName = el('input', {required: '', autocomplete: 'family-name', maxlength: '50', value: initialName.last});
+  const username = el('input', {type: 'text', autocomplete: 'username', readonly: '',
+    value: typeof session.me.username === 'string' &&
+      !['', 'null', 'undefined'].includes(session.me.username.trim().toLowerCase()) ?
+      session.me.username.trim() : ''});
+  const mobile = el('input', {type: 'tel', autocomplete: 'tel', readonly: '', value: session.me.mobile || ''});
+  const email = el('input', {type: 'email', autocomplete: 'email', readonly: '', value: session.me.email || ''});
   const exams = examPreferenceField(session.me.examPreferences || session.me.examPreference);
   const save = button('Save Profile', null, 'submit');
   const cancel = button('Cancel', 'secondary');
-  const form = el('form', {}, field('Display Name', input), field('Email (optional)', email), field('Target Exams', exams.node,
+  const form = el('form', {},
+    el('div', {class: 'profile-edit-grid'},
+      field('First Name', firstName), field('Last Name', lastName),
+      field('Username', username), field('Mobile Number', mobile),
+      field('Email ID', email)),
+    field('Target Exams', exams.node,
     'Choose one or multiple exams to personalize your preparation.'),
     el('div', {class: 'actions'}, save, cancel), feedback);
   const showSavedName = () => {
+    const displayName = typeof session.me.username === 'string' &&
+      !['', 'null', 'undefined'].includes(session.me.username.trim().toLowerCase()) ?
+      session.me.username.trim() : 'User';
     const edit = button('', 'icon-button secondary');
     edit.setAttribute('aria-label', 'Edit profile');
     edit.title = 'Edit profile';
@@ -354,33 +378,41 @@ function showProfile(ctx, socialFooter) {
     edit.addEventListener('click', () => {
       accountEditor.hidden = false;
       edit.hidden = true;
-      input.focus();
+      firstName.focus();
     });
     accountSummary.replaceChildren(
       el('div', {class: 'profile-avatar'}, 
-        el('div', {class: 'avatar', 'aria-hidden': 'true'}, (session.me.name || 'S').slice(0, 1).toUpperCase()), edit),
+        el('div', {class: 'avatar', 'aria-hidden': 'true'}, displayName.slice(0, 1).toUpperCase()), edit),
       el('div', {class: 'profile-identity'}, el('div', {class: 'profile-name-row'},
-        el('h3', {}, session.me.name || 'Student')),
-        el('p', {class: 'muted'}, `Mobile: ${phone || 'Unavailable'}`),
+        el('h3', {}, displayName)),
+        session.me.mobile ?
+          el('p', {class: 'muted'}, `Mobile: ${session.me.mobile}`) : null,
+        session.me.email ?
+          el('p', {class: 'muted'}, `Email: ${session.me.email}`) : null,
         el('p', {class: 'profile-exam'}, normalizeExamPreferences(session.me.examPreferences || session.me.examPreference)
           .join(' · ') || 'Choose your target exams'),
         el('span', {class: 'profile-course-count'},
           `${session.me.purchases?.length || 0} courses unlocked`)));
   };
   cancel.addEventListener('click', () => {
-    input.value = session.me.name || '';
+    const cancelName = splitName();
+    firstName.value = cancelName.first;
+    lastName.value = cancelName.last;
     email.value = session.me.email || '';
     exams.set(session.me.examPreferences || session.me.examPreference);
     accountEditor.hidden = true;
     accountSummary.querySelector('.icon-button')?.removeAttribute('hidden');
   });
   bindForm(form, save, feedback, async () => {
-    const name = textValue(input, 'Display name');
+    const name = `${textValue(firstName, 'First name')} ${textValue(lastName, 'Last name')}`.trim();
     const selectedExams = exams.value();
     if (!selectedExams.length) throw new Error('Choose at least one target exam.');
     const result = await api('/me', {ctx, auth: true, method: 'PUT',
-      json: {name, email: email.value.trim(), examPreferences: selectedExams}});
+      json: {name, firstName: textValue(firstName, 'First name'), lastName: textValue(lastName, 'Last name'),
+        examPreferences: selectedExams}});
     session.me.name = typeof result?.name === 'string' ? result.name : name;
+    session.me.firstName = typeof result?.firstName === 'string' ? result.firstName : textValue(firstName, 'First name');
+    session.me.lastName = typeof result?.lastName === 'string' ? result.lastName : textValue(lastName, 'Last name');
     session.me.email = result.email;
     session.me.examPreferences = Array.isArray(result?.examPreferences) ? result.examPreferences : selectedExams;
     localStorage.setItem('missionExams', JSON.stringify(session.me.examPreferences));
@@ -452,17 +484,20 @@ function showProfile(ctx, socialFooter) {
     notice.textContent = 'Your account has been deleted.';
   }});
   main.append(
-    panel('My Learning', el('div', {class: 'profile-menu'},
-      profileAction('progress', 'Progress Reports', 'Review scores, accuracy, and test attempts', '#progress'),
-      profileAction('package', 'Your Orders', 'View approved course orders and receipts', '#orders'))),
-    panel('Community', el('div', {class: 'profile-menu'},
-      profileAction('gift', 'Referrals', 'Share your code and view earned credits', '#referrals'),
-      profileAction('share', 'Share & Rate App', 'Invite friends or review Mission Selection', '#share-app')),
-      el('div', {class: 'profile-social'}, el('span', {class: 'muted'}, 'Follow Mission Selection'),
-        socialFooter(ctx))),
-    panel('Account & Security', el('div', {class: 'account-actions'}, changePassword, signOut),
+    el('div', {class: 'profile-menu-grid'},
+      panel('My Learning', el('div', {class: 'profile-menu'},
+        profileAction('progress', 'Progress Reports', 'Review scores, accuracy, and test attempts', '#progress'),
+        profileAction('package', 'Your Orders', 'View approved course orders and receipts', '#orders'))),
+      panel('Community', el('div', {class: 'profile-menu'},
+        profileAction('gift', 'Referrals', 'Share your code and view earned credits', '#referrals'),
+        profileAction('share', 'Share & Rate App', 'Invite friends or review Mission Selection', '#share-app')),
+        el('div', {class: 'profile-social'}, el('span', {class: 'muted'}, 'Follow Mission Selection'),
+          socialFooter(ctx)))),
+    panel('Account & Security',
+      el('div', {class: 'account-actions'}, changePassword),
       el('div', {class: 'danger-zone'}, el('div', {}, el('strong', {}, 'Disable Account'),
-        el('p', {class: 'muted'}, 'You can contact support later to request reactivation.')), disable), deletion.node, accountFeedback),
+        el('p', {class: 'muted'}, 'Contact support later to reactivate this account.')), disable),
+      deletion.node, accountFeedback),
     panel('About & Legal', el('div', {class: 'profile-menu'},
       profileAction('info', 'About Us', 'Learn about Mission Selection', '#about'),
       profileAction('admin', 'Privacy Policy', 'How your account and learning data are used', '#privacy'),
@@ -517,7 +552,7 @@ function showLegalPage(type) {
         el('li', {}, el('strong', {}, 'Payment information: '), 'order amount, date, status and the Razorpay order and payment identifiers (or a UPI transaction reference for older manual orders). Card, UPI PIN and bank credentials are handled by Razorpay and are never received or stored by Mission Selection.'),
         el('li', {}, el('strong', {}, 'Technical information: '), 'basic device, security, error, and service-log information required to keep the application reliable, including a random device identifier used to allow one signed-in device per account.'))),
       panel('How Information Is Used', el('ul', {class: 'legal-list'},
-        el('li', {}, 'Verify your mobile number with an OTP when you sign up or reset your password, then sign you in with your username and password.'),
+        el('li', {}, 'Verify your email with an OTP when you register or reset your password, then sign you in with your username and password.'),
         el('li', {}, 'Provide courses, mock tests, protected books, videos, groups, downloads, notifications, and progress reports.'),
         el('li', {}, 'Review payment proof, approve access, prevent misuse, and support refunds or disputes where applicable.'),
         el('li', {}, 'Detect fraud, protect paid content, respond to support requests, and meet legal or security obligations.'))),
@@ -537,7 +572,7 @@ function showLegalPage(type) {
       ...heading('Terms & conditions', 'Last updated: 3 December 2026'),
       panel('Acceptance and Eligibility', el('p', {}, 'By creating an account or using Mission Selection, you agree to these terms. You must provide a genuine, verified Indian mobile number and use the application lawfully. If you are a minor or require guardian consent, use the service under appropriate supervision.')),
       panel('Account Responsibilities', el('ul', {class: 'legal-list'},
-        el('li', {}, 'Keep control of your verified mobile number, one-time passwords, username, and password. Your first sign-in is verified with a phone OTP; later sign-ins use your username and password.'),
+        el('li', {}, 'Keep control of your username, password, email address, and account security. Email OTP is used only for registration and password recovery.'),
         el('li', {}, 'An account can be signed in on one device at a time. Sign out on the other device before signing in on a new one.'),
         el('li', {}, 'Do not share, sell, rent, transfer, or provide access to another person’s paid account.'),
         el('li', {}, 'Provide accurate profile, payment, and support information.'),
@@ -733,7 +768,7 @@ function render(focus = false) {
           el('li', {}, el('strong', {}, 'Learn together'), ' — use private discussion groups available only to purchased-course members.'))),
         panel('Secure Access', el('p', {},
           'Course access is unlocked only after admin review of the UPI or QR payment proof. Digital books are rendered page by page; original PDF files are not provided by the reader. Course pages are watermarked when downloads are disabled.')),
-        panel('Student Support', el('p', {},
+        panel('User Support', el('p', {},
           'Learners can manage their profile, submit support requests, view notifications, and access protected downloads from their account.')));
       break;
     case 'course':
@@ -811,6 +846,9 @@ function render(focus = false) {
     default: main.append(...heading('Page not found'),
       iconAction(link('', '#catalog', 'button secondary icon-button'), 'back', 'Back to Courses'));
   }
+  requestAnimationFrame(() => {
+    window.scrollTo({top: 0, left: 0, behavior: 'auto'});
+  });
   if (focus) main.focus();
 }
 

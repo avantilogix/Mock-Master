@@ -112,6 +112,10 @@ function dummyAuth() {
   const key = 'mission-selection-dummy-phone';
   const accountsKey = 'mission-selection-dummy-accounts';
   const listeners = new Set();
+  const defaultAccounts = JSON.parse(localStorage.getItem(accountsKey) || '{}');
+  defaultAccounts.admin ||= {password: 'Ispl123#', phone: '+919999999998'};
+  defaultAccounts.khilraj ||= {password: 'Ispl123#', phone: '+919999999997'};
+  localStorage.setItem(accountsKey, JSON.stringify(defaultAccounts));
   const userFor = phone => ({uid: `dummy-${phone.slice(1)}`, phoneNumber: phone, getIdToken: async () => `dummy:${phone}`});
   const saved = localStorage.getItem(key);
   const auth = {dummy: true, currentUser: saved ? userFor(saved) : null};
@@ -133,7 +137,6 @@ function dummyAuth() {
       const username = email.split('@')[0];
       const phone = '+91' + String(Date.now()).slice(-10).replace(/^/, '9');
       const accounts = JSON.parse(localStorage.getItem(accountsKey) || '{}');
-      if (accounts[username]) throw Object.assign(new Error('taken'), {code: 'auth/email-already-in-use'});
       accounts[username] = {password, phone};
       localStorage.setItem(accountsKey, JSON.stringify(accounts));
       const user = {...userFor(phone), email, displayName: username};

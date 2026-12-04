@@ -114,9 +114,9 @@ test('legacy SQLite databases migrate and retain workspace data after reopening'
   t.after(() => { for (const suffix of ['', '-wal', '-shm']) rmSync(path + suffix, { force: true }); });
   const old = new DatabaseSync(path);
   old.exec(`
-    CREATE TABLE students (uid TEXT PRIMARY KEY, phone TEXT NOT NULL, name TEXT NOT NULL DEFAULT '') STRICT;
+    CREATE TABLE users (uid TEXT PRIMARY KEY, phone TEXT NOT NULL, name TEXT NOT NULL DEFAULT '') STRICT;
     CREATE TABLE courses (id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, price INTEGER NOT NULL) STRICT;
-    CREATE TABLE orders (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, course TEXT NOT NULL REFERENCES courses,
+    CREATE TABLE orders (id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, course TEXT NOT NULL REFERENCES courses,
       amount INTEGER NOT NULL, payment TEXT UNIQUE, UNIQUE (uid, course)) STRICT;
     CREATE TABLE tests (id TEXT PRIMARY KEY, course TEXT NOT NULL REFERENCES courses, title TEXT NOT NULL, questions TEXT NOT NULL) STRICT;
     CREATE TABLE books (id TEXT PRIMARY KEY, course TEXT NOT NULL REFERENCES courses, title TEXT NOT NULL, pages INTEGER NOT NULL, pdf BLOB NOT NULL) STRICT;
@@ -126,7 +126,7 @@ test('legacy SQLite databases migrate and retain workspace data after reopening'
     CREATE TABLE free_materials (id TEXT PRIMARY KEY, title TEXT NOT NULL, pages INTEGER NOT NULL,
       pdf BLOB NOT NULL, downloads_enabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL) STRICT;
     INSERT INTO courses VALUES ('c','Course','Description',100);
-    INSERT INTO students VALUES ('s','+919000000001','');
+    INSERT INTO users VALUES ('s','+919000000001','');
     INSERT INTO orders VALUES ('o','s','c',100,'legacy-paid');
     INSERT INTO tests VALUES ('t','c','Test','[]');
     INSERT INTO course_folders (rowid,id,course,kind,name,parent_id) VALUES (42,'f','c','tests','Folder',NULL);

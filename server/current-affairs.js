@@ -45,8 +45,8 @@ export function currentAffairs(api, { db, directory, text, processDocument, look
     if (given.length !== expected.length || !timingSafeEqual(expected, given) || Number(expires) < Date.now()) {
       fail(403, 'This video link expired or is invalid. Open the resource again.');
     }
-    const student = one('SELECT disabled FROM students WHERE uid=?', uid);
-    if (!student || student.disabled) fail(403, 'Sign in with an active account.');
+    const user = one('SELECT disabled FROM users WHERE uid=?', uid);
+    if (!user || user.disabled) fail(403, 'Sign in with an active account.');
     const item = resource(req.params.id);
     const video = JSON.parse(item.media).video;
     if (!video) fail(404, 'Video not found.');

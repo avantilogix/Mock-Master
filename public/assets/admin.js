@@ -48,13 +48,13 @@ const rupeeInput = () => {
 const toPaise = control => Math.round(control.valueAsNumber * 100);
 
 export function showAdmin(main, ctx, folderTarget = null) {
-  main.append(...heading('Admin workspace', 'View payment records, publish learning material, and support students from your phone.'));
+  main.append(...heading('Admin workspace', 'View payment records, publish learning material, and support users from your phone.'));
   const analytics = el('div', {class: 'admin-analytics'});
   main.append(analytics);
   loadInto(analytics, ctx, async () => {
     const result = await api('/admin/analytics', {ctx, auth: true});
     analytics.replaceChildren(...[
-      ['Students', result.students, 'profile', 'Active learners'],
+      ['Users', result.students, 'profile', 'Active accounts'],
       ['Courses', result.courses, 'courses', 'Published missions'],
       ['Purchases', result.purchases, 'missions', 'Approved access'],
       ['Revenue', `₹${(result.revenue / 100).toLocaleString('en-IN')}`, 'share', 'Total collected'],
@@ -156,7 +156,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
       const feedback = status();
       const clean = value => typeof value === 'string' && value.trim() && !/^(null|undefined)$/i.test(value.trim()) ?
         value.trim() : '';
-      const name = clean(request.name) || 'Student';
+      const name = clean(request.name) || 'User';
       const phone = clean(request.phone);
       const reference = clean(request.reference) || 'Razorpay';
       const receipt = request.status === 'approved' && request.type === 'course' ?
@@ -229,7 +229,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
     el('div', {class: 'ebook-upload-heading'},
       el('span', {class: 'ebook-upload-icon'}, icon('ebook', 'line-icon')),
       el('div', {}, el('h3', {}, 'Publish a protected e-book'),
-        el('p', {class: 'muted'}, 'Add the full PDF, set its price, and make it available in the student store.'))),
+        el('p', {class: 'muted'}, 'Add the full PDF, set its price, and make it available in the user store.'))),
     el('div', {class: 'ebook-upload-fields'},
       field('E-Book Title', ebookTitle), field('Description', ebookDescription),
       field('Price (₹)', ebookPrice, PRICE_HINT),
@@ -462,11 +462,11 @@ export function showAdmin(main, ctx, folderTarget = null) {
       const release = student.device ? button('Sign Out Device', 'secondary student-action') : null;
       release?.addEventListener('click', () => run(release, feedback, async () => {
         await api(`/admin/students/${idPart(student.uid)}/device`, {ctx, auth: true, method: 'DELETE'});
-        say(feedback, 'Device signed out. The student can now sign in on any device.');
+        say(feedback, 'Device signed out. The user can now sign in on any device.');
         setTimeout(loadStudents, 350);
       }, 'Signing out device…'));
       return el('article', {class: 'student-control'},
-        el('div', {class: 'student-control-details'}, el('strong', {}, student.name || 'Student'),
+        el('div', {class: 'student-control-details'}, el('strong', {}, student.name || 'User'),
           el('span', {class: disabled ? 'student-state is-disabled' : 'student-state'}, disabled ? 'Disabled' : 'Active'),
           el('p', {class: 'muted'}, student.phone), deviceNote),
         action, release, feedback);
@@ -530,7 +530,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
     panel('E-Books', ebookForm, ebooks),
     panel('Physical Books', physicalForm, physicalBooks),
     panel('Physical Book Orders', physicalOrders),
-    panel('Student Accounts', students),
+    panel('User Accounts', students),
     panel('Social Media Links', socialForm),
     panel('YouTube Videos', videoForm));
   loadPhysicalBooks();
@@ -923,7 +923,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
     const messages = await get('/admin/support');
     inbox.replaceChildren(entries(messages, 'No support requests have arrived yet.', item =>
       el('article', {class: 'support-ticket'},
-        el('a', {href: `tel:${item.phone || ''}`, class: 'support-phone'}, item.phone || 'Student'),
+        el('a', {href: `tel:${item.phone || ''}`, class: 'support-phone'}, item.phone || 'User'),
         el('p', {class: 'entry-text'}, item.text))));
   });
   supportRefresh.addEventListener('click', loadSupport);
@@ -1058,8 +1058,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
       open: () => openList({label: 'Book Orders', list: findPanel('Physical Book Orders')})},
     {label: 'Timetable', description: 'Published student timetable', icon: 'calendar-clock',
       open: () => openList({label: 'Timetable', managerType: 'schedules', list: manager.node, add: findPanel('Student Timetable'), addLabel: 'Add Timetable Session'})},
-    {label: 'Students', description: 'Accounts, activation, and disabling', icon: 'students',
-      open: () => openList({label: 'Students', list: findPanel('Student Accounts')})},
+    {label: 'Users', description: 'Accounts, activation, and disabling', icon: 'students',
+      open: () => openList({label: 'Users', list: findPanel('Student Accounts')})},
     {label: 'Deletion Requests', description: 'Account deletion requests from the public page', icon: 'students',
       open: () => openList({label: 'Deletion Requests', list: deletionRequests.node, onOpen: deletionRequests.reload})},
     {label: 'Support', description: 'Student help requests', icon: 'support',

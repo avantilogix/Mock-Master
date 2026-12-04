@@ -87,7 +87,7 @@ export function createEmailOtpStore() {
 
 export function registerEmailOtpRoutes(api, {
   store, dummyLogin = false, smtpHost, smtpPort, smtpUsername, smtpPassword,
-  fromAddress, fromName = 'Mission Selection',
+  fromAddress, fromName = 'Mission Selection', validateReset, validateSignup,
 }) {
   api.post('/auth/email-otp/send', async (req, res) => {
     const body = req.body || {};
@@ -99,6 +99,32 @@ export function registerEmailOtpRoutes(api, {
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     if (purpose === 'reset' && !/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(username)) {
       return res.status(422).json({error: 'Enter a valid username.'});
+    }
+    if (purpose === 'reset' && validateReset) {
+      try {
+        const valid = await validateReset({username, email});
+        if (!valid) return res.status(404).json({error: 'Account not found.'});
+      } catch (error) {
+        return res.status(error.status || 404).json({error: error.message || 'Account not found.'});
+      }
+    }
+    if (purpose === 'signup' && validateSignup) {
+      try {
+        const result = await validateSignup({username, email});
+        if (result?.taken) {
+          return res.status(409).json({
+            error: result.field === 'email'
+              ? 'This email address is already registered. Sign in or use Forgot Password.'
+              : 'This username is already taken. Choose another username.',
+            code: 'account-already-registered',
+          });
+        }
+      } catch (error) {
+        return res.status(error.status || 409).json({
+          error: error.message || 'This account could not be registered.',
+          code: error.code,
+        });
+      }
     }
     const challenge = store.send({email, username, purpose, fixedCode: dummyLogin ? '123456' : ''});
     if (!dummyLogin) {

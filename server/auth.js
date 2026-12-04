@@ -6,7 +6,9 @@ const keys = createRemoteJWKSet(new URL('https://www.googleapis.com/service_acco
 export async function dummyVerifier(token) {
   const match = /^dummy:(\+91[6-9]\d{9})$/.exec(token);
   if (!match) throw new Error('Invalid dummy sign-in token.');
-  return { uid: `dummy-${match[1].slice(1)}`, phone: match[1] };
+  const phone = match[1];
+  const username = phone === '+919999999998' ? 'admin' : phone === '+919999999997' ? 'khilraj' : '';
+  return { uid: `dummy-${phone.slice(1)}`, phone: username ? '' : phone, email: username ? `${username}@accounts.mission-selection.invalid` : '', username };
 }
 
 export function firebaseVerifier(projectId) {

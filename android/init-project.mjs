@@ -500,6 +500,17 @@ const moduleGradle = resolve(target, 'app/build.gradle');
 await writeFile(moduleGradle, (await readFile(moduleGradle, 'utf8'))
   .replace(/(implementation 'com\.google\.androidbrowserhelper:androidbrowserhelper:[^']+')/,
     (_match, existing) => `${existing}\n        implementation 'com.razorpay:checkout:${razorpayCheckoutVersion}'`)
+  .replace('    buildTypes {',
+    `    signingConfigs {
+        release {
+            storeFile file(System.getenv('MISSION_SELECTION_KEYSTORE_PATH') ?: '../../mission-selection-release.jks')
+            storePassword System.getenv('MISSION_SELECTION_STORE_PASSWORD')
+            keyAlias System.getenv('MISSION_SELECTION_ALIAS') ?: 'missionselection'
+            keyPassword System.getenv('MISSION_SELECTION_KEY_PASSWORD') ?: System.getenv('MISSION_SELECTION_STORE_PASSWORD')
+        }
+    }
+    buildTypes {`)
+  .replace('    buildTypes {\n        release {\n', '    buildTypes {\n        release {\n            signingConfig signingConfigs.release\n')
   .replace('minifyEnabled true', "minifyEnabled true\n            proguardFiles 'proguard-rules.pro'"));
 const rootGradle = resolve(target, 'build.gradle');
 await writeFile(rootGradle, (await readFile(rootGradle, 'utf8'))

@@ -22,7 +22,7 @@ test('reward input accepts whole rupees from 0 to 10,000 only', () => {
   for (const amount of [-1, 10_001, 2.5, '100', null, undefined]) assert.throws(() => rewardInput({amount}), {status: 422});
 });
 
-test('admins set, read and reset the referral reward and students are credited with the current value', async t => {
+test('admins set, read and reset the referral reward and users are credited with the current value', async t => {
   const request = await start(t);
   assert.equal((await request('/admin/referral-reward', 'referrer')).status, 403);
   assert.deepEqual(await (await request('/admin/referral-reward', 'admin')).json(),

@@ -334,7 +334,7 @@ export function adminContentForm(post, refresh, ctx) {
   const pdf = el('input', {type: 'file', accept: '.pdf,application/pdf'});
   const video = el('input', {type: 'file', accept: '.mp4,.m4v,.webm,.mov,video/mp4,video/webm,video/quicktime'});
   const downloads = el('input', {type: 'checkbox', role: 'switch'});
-  const pdfField = field('PDF File (optional)', pdf, 'PDF, up to 12 MB. Students read protected pages inside the app.');
+  const pdfField = field('PDF File (optional)', pdf, 'PDF, up to 12 MB. Users read protected pages inside the app.');
   const videoField = field('Video File (optional)', video, 'MP4, WebM, or MOV, up to 300 MB.');
   const downloadLabel = el('label', {class: 'choice'}, downloads, 'Allow PDF downloads');
   const mediaHint = el('p', {class: 'muted'}, 'PDFs are optional. Downloads are off by default.');

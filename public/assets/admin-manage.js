@@ -59,7 +59,7 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
         return {
           fields: [field('Course Title', title), field('Description', description), field('Price (₹)', amount, priceHint),
             field('Course Visibility', visibility),
-            el('label', {class: 'choice'}, downloads, 'Allow students to download course PDFs and chapter videos')],
+            el('label', {class: 'choice'}, downloads, 'Allow users to download course PDFs and chapter videos')],
           values: () => ({title: textValue(title, 'Title'), description: textValue(description, 'Description'),
             price: toPaise(amount), isVisible: visibility.value === 'show', downloadsEnabled: downloads.checked}),
         };
@@ -195,7 +195,7 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
             return /^[A-Za-z0-9_-]{11}$/.test(id || '') ? '' : 'Enter a valid YouTube video URL.';
           } catch { return 'Enter a valid YouTube video URL.'; }
         });
-        const course = el('select', {}, el('option', {value: ''}, 'All Students (No Specific Course)'),
+        const course = el('select', {}, el('option', {value: ''}, 'All Users (No Specific Course)'),
           courses().map(entry => el('option', {value: entry.id}, entry.title)));
         course.value = item.course || '';
         return {
@@ -499,7 +499,7 @@ export function publishedManager({ctx, onChange, ...helpers}) {
         const summary = el('div', {class: 'result-table'}, el('h4', {}, `${result.results.length} submissions`),
           ...result.results.map(row => el('article', {class: 'result-table-row'},
             el('div', {class: 'result-student'},
-              el('strong', {}, row.name || 'Student'),
+              el('strong', {}, row.name || 'User'),
               el('span', {}, row.phone || 'Phone unavailable')),
             el('div', {class: 'result-value'},
               el('strong', {}, `${row.score}/${row.maxMarks || 0}`),

@@ -200,6 +200,8 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 .material-link { display: flex; align-items: center; gap: .65rem; font-weight: 750; }
 .material-link::before { content: ""; width: .65rem; height: .65rem; border-radius: 50%; background: var(--sun); box-shadow: 0 0 0 4px #fff5dc; }
 .profile-summary { display: grid; grid-template-columns: auto 1fr; gap: 1rem; align-items: center; }
+.profile-edit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.profile-edit-grid input[readonly] { color: var(--muted); background: #f1f5f9; }
 .profile-avatar { position: relative; width: max-content; }
 .profile-avatar .icon-button { position: absolute; right: -.4rem; bottom: -.4rem; display: grid; place-items: center; min-width: 2rem; min-height: 2rem; width: 2rem; height: 2rem; padding: .35rem; border: 3px solid var(--surface); border-radius: 50%; box-shadow: 0 3px 10px #20174724; }
 .profile-avatar .icon-button .line-icon { width: 1rem; height: 1rem; }
@@ -214,6 +216,11 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 .profile-name-row strong { font-size: 1.05rem; }
 .profile-name-row p { margin: .15rem 0 0; max-width: 30rem; }
 .profile-menu { display: grid; }
+.profile-menu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.profile-menu-grid > .section { margin: 0; }
+.header-actions { display: flex; align-items: center; justify-self: end; gap: .35rem; }
+.header-signout { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; min-height: 2.75rem; padding: .55rem; border: 1px solid var(--line); border-radius: 50%; color: var(--accent-dark); background: white; box-shadow: 0 4px 12px #20174712; }
+.header-signout .line-icon { width: 1.2rem; height: 1.2rem; }
 .profile-menu-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: .8rem; min-height: 4.25rem; padding: .7rem .1rem; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
 .profile-menu-row:last-child { border-bottom: 0; }
 .profile-menu-row > span { display: grid; min-width: 0; gap: .15rem; }
@@ -398,6 +405,13 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 .course-buy-bar { position: fixed; z-index: 29; inset-inline: 0; bottom: var(--nav-space, 0px); margin: 0; padding: .65rem max(1rem, calc((100vw - 64rem) / 2)) calc(.65rem + env(safe-area-inset-bottom)); border-top: 1px solid rgba(220,231,242,.85); background: rgba(244,248,252,.96); box-shadow: 0 -7px 22px rgba(26,79,128,.08); backdrop-filter: blur(12px); }
 .course-buy-button { width: 100%; min-height: 3.2rem; border-color: #1d2b40; border-radius: .8rem; color: white; background: #1d2b40; font-size: 1rem; font-weight: 800; }
 .course-buy-button:hover { border-color: #111b2b; background: #111b2b; }
+.checkout-summary { display: grid; gap: .45rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: white; }
+.checkout-course-name { margin: 0; color: var(--muted); font-size: .88rem; font-weight: 700; }
+.checkout-summary h2 { margin: 0 0 .15rem; font-size: 1.1rem; }
+.checkout-payment { display: grid; gap: .7rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: white; }
+.payment-method-note strong { color: var(--ink); }
+.payment-method-note p { margin: .25rem 0 0; }
+.checkout-payment .button { width: 100%; min-height: 3.2rem; }
 .course-content { display: grid; gap: 1rem; }
 .course-content-access { min-width: 0; }
 .course-content-buy { margin-top: .5rem; }
@@ -706,6 +720,24 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 @media (max-width: 700px) {
   body { padding-bottom: 5.2rem; }
   .shell { width: min(100% - 1.25rem, 76rem); }
+  .profile-menu-grid { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+  .profile-edit-grid { grid-template-columns: minmax(0, 1fr); }
+  .course-buy-bar {
+    bottom: var(--nav-space, 5.5rem);
+    margin: 0;
+    padding: .55rem max(.625rem, env(safe-area-inset-right)) calc(.55rem + env(safe-area-inset-bottom)) max(.625rem, env(safe-area-inset-left));
+  }
+  .course-buy-button { min-height: 3rem; }
+  .course-payment-dialog { width: calc(100% - .75rem); max-height: calc(100dvh - 1.5rem); padding: .75rem; }
+  .course-payment-dialog-header { margin: -.75rem -.75rem .65rem; padding: .65rem .75rem; }
+  .checkout-summary, .checkout-payment, .checkout-coupon { padding: .85rem; }
+  .grid, .my-course-list {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+  .grid > .card, .my-course-list > .card {
+    width: 100%;
+  }
   .header-inner { min-height: 4.4rem; }
   .brand small { display: none; }
   #nav { position: fixed; z-index: 30; inset: auto 0 0; display: grid; grid-template-columns: repeat(var(--nav-count, 4), 1fr); gap: 0; padding: .35rem max(.5rem, env(safe-area-inset-right)) max(.35rem, env(safe-area-inset-bottom)) max(.5rem, env(safe-area-inset-left)); background: rgba(255,255,255,.97); border-top: 1px solid var(--line); box-shadow: 0 -8px 28px rgba(28,67,58,.1); backdrop-filter: blur(14px); }

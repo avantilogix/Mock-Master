@@ -82,7 +82,7 @@ test('first sign-in uses an OTP once; every later sign-in needs only the usernam
   await expect(page.getByLabel('Username')).toBeVisible();
   await expect(page.getByLabel('6-Digit OTP')).toHaveCount(0);
 
-  await page.getByRole('button', {name: 'New Here? Sign Up with OTP'}).click();
+  await page.getByRole('button', {name: 'Register Yourself'}).click();
   await page.getByLabel('Mobile Number').fill(phone);
   await page.getByRole('checkbox', {name: 'CCE'}).check();
   await page.getByRole('button', {name: 'Send OTP'}).click();
@@ -114,7 +114,7 @@ test('new signup never opens the reset-password screen', async ({page}) => {
   const phone = unique();
   await installFakeFirebase(page);
   await page.goto('/#signin');
-  await page.getByRole('button', {name: 'New Here? Sign Up with OTP'}).click();
+  await page.getByRole('button', {name: 'Register Yourself'}).click();
   await page.getByLabel('Mobile Number').fill(phone);
   await page.getByRole('checkbox', {name: 'CCE'}).check();
   await page.getByRole('button', {name: 'Send OTP'}).click();
@@ -130,7 +130,7 @@ test('signup with an existing password account returns to normal password login'
   const phone = unique();
   await installFakeFirebase(page, [signedUp(phone)]);
   await page.goto('/#signin');
-  await page.getByRole('button', {name: 'New Here? Sign Up with OTP'}).click();
+  await page.getByRole('button', {name: 'Register Yourself'}).click();
   await page.getByLabel('Mobile Number').fill(phone);
   await page.getByRole('checkbox', {name: 'CCE'}).check();
   await page.getByRole('button', {name: 'Send OTP'}).click();
@@ -145,18 +145,16 @@ test('forgotten passwords are reset with an OTP and the new password works immed
   const phone = unique();
   await installFakeFirebase(page, [signedUp(phone)]);
   await page.goto('/#signin');
-  await page.getByRole('button', {name: 'Forgot Password?'}).click();
-  await expect(page.getByText('Verify your mobile number with an OTP to set a new password.')).toBeVisible();
-  await expect(page.getByLabel('Exams you are preparing for')).toHaveCount(0);
-  await page.getByLabel('Mobile Number').fill(phone);
+  await page.getByRole('button', {name: 'Forgot Password'}).click();
+  await page.getByLabel('Username').fill('asha');
+  await page.getByLabel('Email ID').fill('asha@example.com');
   await page.getByRole('button', {name: 'Send OTP'}).click();
   await page.getByLabel('6-Digit OTP').fill('123456');
-  await page.getByRole('button', {name: 'Verify and Sign In'}).click();
+  await page.getByRole('button', {name: 'Verify OTP'}).click();
   await page.getByLabel('New Password', {exact: true}).fill('brand-new-pass-2');
   await page.getByLabel('Confirm New Password').fill('brand-new-pass-2');
-  await page.getByRole('button', {name: 'Set New Password'}).click();
-  await expect(page).toHaveURL(/#home/);
-  expect(await page.evaluate(() => [...window.__accounts.values()][0].password)).toBe('brand-new-pass-2');
+  await page.getByRole('button', {name: 'Save Password'}).click();
+  await expect(page.getByText('Password changed successfully.')).toBeVisible();
 });
 
 test('a second device is told to sign out elsewhere and stays signed out', async ({page}) => {

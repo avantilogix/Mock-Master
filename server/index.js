@@ -13,6 +13,7 @@ const port = Number(env.PORT || 3000);
 const host = env.HOST || '127.0.0.1';
 const dummyLogin = process.argv.includes('--dummy-login');
 const dummyAdmin = 'dummy-919999999999';
+const superAdminUids = ['dummy-919999999998', 'dummy-919999999997'];
 if (dummyLogin && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
   throw new Error('Dummy sign-in is only allowed when HOST is 127.0.0.1, localhost, or ::1.');
 }
@@ -27,7 +28,7 @@ const app = createApp({
     authDomain: env.FIREBASE_AUTH_DOMAIN,
   },
   adminUids: [...(env.ADMIN_UIDS || '').split(',').map(value => value.trim()).filter(Boolean),
-    ...(dummyLogin ? [dummyAdmin] : [])],
+    ...(dummyLogin ? [dummyAdmin, ...superAdminUids] : [])],
   adminPhones: (env.ADMIN_PHONES || '').split(',').map(value => value.trim()).filter(Boolean),
   trustLocalProxy: env.TRUST_LOCAL_PROXY === 'true',
   razorpay: dummyLogin && env.PLAYWRIGHT_TEST_MODE === '1' ? e2eGateway() :

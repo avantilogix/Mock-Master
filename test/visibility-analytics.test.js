@@ -110,7 +110,7 @@ test('course analytics use approved records, deduplication and filters without a
   await purchase(math, 'failed', 'MATH-FAILED', 'rejected');
   await purchase(science, 'one', 'SCIENCE-001');
   const result = await json(`/admin/courses/${math}/analytics?pageSize=2`);
-  assert.deepEqual(result.summary, {students: 2, successfulPurchases: 2, grossRevenue: 20000,
+  assert.deepEqual(result.summary, {users: 2, successfulPurchases: 2, grossRevenue: 20000,
     averageRevenue: 10000, duplicates: 1});
   assert.equal(result.total, 5);
   assert.equal(result.pages, 3);

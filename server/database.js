@@ -2,24 +2,29 @@ import { DatabaseSync } from 'node:sqlite';
 
 export function openDatabase(path) {
   const db = new DatabaseSync(path);
+  const tableNames = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
+  if (tableNames.has('students')) {
+    db.exec('PRAGMA foreign_keys=OFF');
+    db.exec('DROP TABLE IF EXISTS students');
+  }
   db.exec(`
     PRAGMA foreign_keys=ON;
     PRAGMA journal_mode=WAL;
-    CREATE TABLE IF NOT EXISTS students (
+    CREATE TABLE IF NOT EXISTS users (
       uid TEXT PRIMARY KEY, phone TEXT NOT NULL, name TEXT NOT NULL DEFAULT ''
     ) STRICT;
     CREATE TABLE IF NOT EXISTS courses (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, price INTEGER NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS orders (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, course TEXT NOT NULL REFERENCES courses,
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, course TEXT NOT NULL REFERENCES courses,
       amount INTEGER NOT NULL, payment TEXT UNIQUE, UNIQUE (uid, course)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS coupons (
       code TEXT PRIMARY KEY, data TEXT NOT NULL, used_count INTEGER NOT NULL DEFAULT 0 CHECK(used_count>=0)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS coupon_redemptions (
-      code TEXT NOT NULL REFERENCES coupons, uid TEXT NOT NULL REFERENCES students,
+      code TEXT NOT NULL REFERENCES coupons, uid TEXT NOT NULL REFERENCES users,
       order_id TEXT NOT NULL UNIQUE, PRIMARY KEY(code,uid)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS tests (
@@ -39,7 +44,7 @@ export function openDatabase(path) {
       downloads_enabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS ebook_orders (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, ebook TEXT NOT NULL REFERENCES ebooks,
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, ebook TEXT NOT NULL REFERENCES ebooks,
       amount INTEGER NOT NULL, transaction_ref TEXT NOT NULL DEFAULT '', payment_note TEXT NOT NULL DEFAULT '',
       payment TEXT NOT NULL DEFAULT '', payment_status TEXT NOT NULL DEFAULT 'pending',
       review_note TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL, reviewed_at TEXT NOT NULL DEFAULT '',
@@ -47,17 +52,17 @@ export function openDatabase(path) {
     ) STRICT;
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY, course TEXT NOT NULL REFERENCES courses,
-      uid TEXT NOT NULL REFERENCES students, text TEXT NOT NULL
+      uid TEXT NOT NULL REFERENCES users, text TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS reviews (
-      course TEXT NOT NULL REFERENCES courses, uid TEXT NOT NULL REFERENCES students,
+      course TEXT NOT NULL REFERENCES courses, uid TEXT NOT NULL REFERENCES users,
       rating INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (course, uid)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS tickets (
-      id INTEGER PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, text TEXT NOT NULL
+      id INTEGER PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, text TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS attempts (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, course TEXT NOT NULL REFERENCES courses,
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, course TEXT NOT NULL REFERENCES courses,
       test TEXT NOT NULL REFERENCES tests, title TEXT NOT NULL, score INTEGER NOT NULL, total INTEGER NOT NULL,
       created_at TEXT NOT NULL
     ) STRICT;
@@ -74,13 +79,13 @@ export function openDatabase(path) {
       stock INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS physical_orders (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, book TEXT NOT NULL REFERENCES physical_books,
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, book TEXT NOT NULL REFERENCES physical_books,
       quantity INTEGER NOT NULL, amount INTEGER NOT NULL, transaction_ref TEXT NOT NULL, address TEXT NOT NULL,
       status TEXT NOT NULL, review_note TEXT NOT NULL DEFAULT '', tracking TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS referrals (
-      uid TEXT PRIMARY KEY REFERENCES students, code TEXT NOT NULL UNIQUE, referred_by TEXT NOT NULL DEFAULT '',
+      uid TEXT PRIMARY KEY REFERENCES users, code TEXT NOT NULL UNIQUE, referred_by TEXT NOT NULL DEFAULT '',
       credits INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     CREATE TABLE IF NOT EXISTS settings (
@@ -95,18 +100,18 @@ export function openDatabase(path) {
       qr BLOB, qr_type TEXT NOT NULL DEFAULT ''
     ) STRICT;
     CREATE TABLE IF NOT EXISTS razorpay_orders (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, course TEXT NOT NULL REFERENCES courses,
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, course TEXT NOT NULL REFERENCES courses,
       amount INTEGER NOT NULL, original_amount INTEGER NOT NULL, credits_used INTEGER NOT NULL DEFAULT 0,
       coupon_code TEXT NOT NULL DEFAULT '', discount_amount INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'created', payment_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS razorpay_ebook_orders (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, ebook TEXT NOT NULL REFERENCES ebooks,
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, ebook TEXT NOT NULL REFERENCES ebooks,
       amount INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'created', payment_id TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS razorpay_physical_orders (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, book TEXT NOT NULL REFERENCES physical_books,
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, book TEXT NOT NULL REFERENCES physical_books,
       quantity INTEGER NOT NULL, amount INTEGER NOT NULL, address TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'created', payment_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
     ) STRICT;
@@ -125,17 +130,17 @@ export function openDatabase(path) {
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS course_folder_siblings
       ON course_folders (course, kind, COALESCE(parent_id, ''), name);
-    CREATE TABLE IF NOT EXISTS student_schedules (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, title TEXT NOT NULL, day TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS user_schedules (
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, title TEXT NOT NULL, day TEXT NOT NULL,
       starts_at TEXT NOT NULL, duration INTEGER NOT NULL, description TEXT NOT NULL,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS exam_sessions (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, test TEXT NOT NULL REFERENCES tests,
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, test TEXT NOT NULL REFERENCES tests,
       started_at TEXT NOT NULL, answers TEXT NOT NULL DEFAULT '[]', marked TEXT NOT NULL DEFAULT '[]',
       active INTEGER NOT NULL DEFAULT 1, UNIQUE (uid, test, id)
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS student_schedules_uid ON student_schedules (uid);
+    CREATE INDEX IF NOT EXISTS user_schedules_uid ON user_schedules (uid);
     CREATE TABLE IF NOT EXISTS account_deletion_requests (
       id TEXT PRIMARY KEY, phone TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'completed', 'rejected')),
@@ -193,17 +198,17 @@ export function openDatabase(path) {
   if (!orderColumns.has('discount_amount')) db.exec('ALTER TABLE orders ADD COLUMN discount_amount INTEGER NOT NULL DEFAULT 0');
   if (!orderColumns.has('credits_used')) db.exec('ALTER TABLE orders ADD COLUMN credits_used INTEGER NOT NULL DEFAULT 0');
   if (!orderColumns.has('original_amount')) db.exec('ALTER TABLE orders ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
-  const studentColumns = new Set(db.prepare('PRAGMA table_info(students)').all().map(column => column.name));
-  if (!studentColumns.has('disabled')) db.exec("ALTER TABLE students ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0");
+  const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
+  if (!userColumns.has('disabled')) db.exec("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0");
   for (const column of ['device_id', 'device_seen_at', 'device_name']) {
-    if (!studentColumns.has(column)) db.exec(`ALTER TABLE students ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+    if (!userColumns.has(column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
   }
   const resourceColumns = new Set(db.prepare('PRAGMA table_info(resources)').all().map(column => column.name));
   if (!resourceColumns.has('published_at')) db.exec("ALTER TABLE resources ADD COLUMN published_at TEXT NOT NULL DEFAULT ''");
   if (!resourceColumns.has('media')) db.exec("ALTER TABLE resources ADD COLUMN media TEXT NOT NULL DEFAULT '{}'");
   if (!resourceColumns.has('downloads_enabled')) db.exec('ALTER TABLE resources ADD COLUMN downloads_enabled INTEGER NOT NULL DEFAULT 0');
   db.exec(`CREATE TABLE IF NOT EXISTS resource_uploads (
-    id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES students, files TEXT NOT NULL, expires INTEGER NOT NULL
+    id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, files TEXT NOT NULL, expires INTEGER NOT NULL
   ) STRICT`);
   const bookColumns = new Set(db.prepare('PRAGMA table_info(books)').all().map(column => column.name));
   if (!bookColumns.has('subject')) db.exec("ALTER TABLE books ADD COLUMN subject TEXT NOT NULL DEFAULT 'General'");
@@ -233,15 +238,24 @@ export function openDatabase(path) {
   if (!attemptColumns.has('elapsed_seconds')) db.exec('ALTER TABLE attempts ADD COLUMN elapsed_seconds INTEGER NOT NULL DEFAULT 0');
   if (!attemptColumns.has('section_scores')) db.exec("ALTER TABLE attempts ADD COLUMN section_scores TEXT NOT NULL DEFAULT '[]'");
   if (!attemptColumns.has('review_questions')) db.exec('ALTER TABLE attempts ADD COLUMN review_questions TEXT');
-  if (!studentColumns.has('exam_preference')) db.exec("ALTER TABLE students ADD COLUMN exam_preference TEXT NOT NULL DEFAULT ''");
+  if (!userColumns.has('exam_preference')) db.exec("ALTER TABLE users ADD COLUMN exam_preference TEXT NOT NULL DEFAULT ''");
   const courseColumns = new Set(db.prepare('PRAGMA table_info(courses)').all().map(column => column.name));
   if (!courseColumns.has('downloads_enabled')) db.exec('ALTER TABLE courses ADD COLUMN downloads_enabled INTEGER NOT NULL DEFAULT 0');
   if (!courseColumns.has('archived')) db.exec('ALTER TABLE courses ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
   if (!courseColumns.has('is_visible')) db.exec('ALTER TABLE courses ADD COLUMN is_visible INTEGER NOT NULL DEFAULT 1 CHECK(is_visible IN (0,1))');
   if (!testColumns.has('is_visible')) db.exec('ALTER TABLE tests ADD COLUMN is_visible INTEGER NOT NULL DEFAULT 1 CHECK(is_visible IN (0,1))');
-  if (!studentColumns.has('email')) db.exec("ALTER TABLE students ADD COLUMN email TEXT NOT NULL DEFAULT ''");
-  if (!studentColumns.has('username')) db.exec("ALTER TABLE students ADD COLUMN username TEXT NOT NULL DEFAULT ''");
-  if (!studentColumns.has('mobile')) db.exec("ALTER TABLE students ADD COLUMN mobile TEXT NOT NULL DEFAULT ''");
+  if (!userColumns.has('email')) db.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+  if (!userColumns.has('username')) db.exec("ALTER TABLE users ADD COLUMN username TEXT NOT NULL DEFAULT ''");
+  if (!userColumns.has('mobile')) db.exec("ALTER TABLE users ADD COLUMN mobile TEXT NOT NULL DEFAULT ''");
+  if (!userColumns.has('first_name')) db.exec("ALTER TABLE users ADD COLUMN first_name TEXT NOT NULL DEFAULT ''");
+  if (!userColumns.has('last_name')) db.exec("ALTER TABLE users ADD COLUMN last_name TEXT NOT NULL DEFAULT ''");
+  db.exec(`UPDATE users SET name='' WHERE lower(trim(COALESCE(name,''))) IN ('null','undefined');
+    UPDATE users SET first_name='' WHERE lower(trim(COALESCE(first_name,''))) IN ('null','undefined');
+    UPDATE users SET last_name='' WHERE lower(trim(COALESCE(last_name,''))) IN ('null','undefined');
+    UPDATE users SET email='' WHERE lower(trim(COALESCE(email,''))) IN ('null','undefined');
+    UPDATE users SET username='' WHERE lower(trim(COALESCE(username,''))) IN ('null','undefined');
+    UPDATE users SET mobile='' WHERE lower(trim(COALESCE(mobile,''))) IN ('null','undefined');
+  `);
   const additions = [
     ['payment_status', "TEXT NOT NULL DEFAULT 'pending'"],
     ['transaction_ref', 'TEXT NOT NULL DEFAULT \'\''],

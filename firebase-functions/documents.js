@@ -62,8 +62,8 @@ export async function pageCount(pdf) {
 const MAX_PAGE_PIXELS = 3_000_000;
 
 export async function renderPage(pdf, page, phone) {
-  if (!mobile.test(phone)) fail(403, 'A verified Indian mobile number is required.');
-  return renderPdfPage(pdf, page, phone);
+  const watermark = mobile.test(phone) ? phone : 'Mission Selection';
+  return renderPdfPage(pdf, page, watermark);
 }
 
 export async function renderUnmarkedPage(pdf, page) {

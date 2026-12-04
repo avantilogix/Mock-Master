@@ -71,7 +71,7 @@ export function registerDeletionAdmin(api, store, {isAdminPhone = () => false} =
 // Records kept after deletion (re-owned by an anonymous id) versus personal data that is erased.
 const SQLITE_KEEP = ['orders', 'ebook_orders', 'physical_orders', 'razorpay_orders', 'razorpay_ebook_orders',
   'razorpay_physical_orders', 'coupon_redemptions'];
-const SQLITE_ERASE = ['attempts', 'exam_sessions', 'messages', 'reviews', 'tickets', 'student_schedules',
+const SQLITE_ERASE = ['attempts', 'exam_sessions', 'messages', 'reviews', 'tickets', 'user_schedules',
   'resource_uploads', 'referrals'];
 
 export function sqliteAccountDeletion(db) {
@@ -91,23 +91,23 @@ export function sqliteAccountDeletion(db) {
       return one('SELECT id, phone, status FROM account_deletion_requests WHERE id=?', id);
     },
     async findUidByPhone(phone) {
-      return one('SELECT uid FROM students WHERE phone=? AND uid NOT LIKE ?', phone, 'deleted-%')?.uid || null;
+      return one('SELECT uid FROM users WHERE phone=? AND uid NOT LIKE ?', phone, 'deleted-%')?.uid || null;
     },
     async resolveRequest(id, {status, resolution, by, note}) {
       db.prepare(`UPDATE account_deletion_requests SET status=?, resolution=?, resolution_note=?, resolved_by=?,
         resolved_at=? WHERE id=?`).run(status, resolution, note, by, new Date().toISOString(), id);
     },
     async deleteAccount(uid) {
-      if (!one('SELECT 1 FROM students WHERE uid=?', uid)) return;
+      if (!one('SELECT 1 FROM users WHERE uid=?', uid)) return;
       const anonymous = deletedAccountId();
       db.exec('BEGIN');
       try {
-        db.prepare("INSERT INTO students (uid, phone, name, disabled) VALUES (?, 'deleted', 'Deleted account', 1)").run(anonymous);
+        db.prepare("INSERT INTO users (uid, phone, name, disabled) VALUES (?, 'deleted', 'Deleted account', 1)").run(anonymous);
         for (const table of SQLITE_KEEP) db.prepare(`UPDATE ${table} SET uid=? WHERE uid=?`).run(anonymous, uid);
         db.prepare("UPDATE physical_orders SET address='' WHERE uid=?").run(anonymous);
         db.prepare("UPDATE razorpay_physical_orders SET address='' WHERE uid=?").run(anonymous);
         for (const table of SQLITE_ERASE) db.prepare(`DELETE FROM ${table} WHERE uid=?`).run(uid);
-        db.prepare('DELETE FROM students WHERE uid=?').run(uid);
+        db.prepare('DELETE FROM users WHERE uid=?').run(uid);
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');
@@ -144,7 +144,7 @@ export function firebaseAccountDeletion({db, auth, value}) {
       return value(await requests.doc(id).get());
     },
     async findUidByPhone(phone) {
-      const match = await db.collection('students').where('phone', '==', phone).limit(2).get();
+      const match = await db.collection('users').where('phone', '==', phone).limit(2).get();
       return match.docs.map(doc => doc.id).find(id => !isDeletedAccountId(id)) || null;
     },
     async resolveRequest(id, {status, resolution, by, note}) {
@@ -175,10 +175,10 @@ export function firebaseAccountDeletion({db, auth, value}) {
           operations.push(batch => batch.delete(doc.ref));
         }
       }
-      operations.push(batch => batch.set(db.collection('students').doc(anonymous),
+      operations.push(batch => batch.set(db.collection('users').doc(anonymous),
         {phone: 'deleted', name: 'Deleted account', disabled: true, deleted: true}),
       batch => batch.delete(db.collection('referrals').doc(uid)),
-      batch => batch.delete(db.collection('students').doc(uid)));
+      batch => batch.delete(db.collection('users').doc(uid)));
       await commitInChunks(operations);
       try {
         await auth.deleteUser(uid);

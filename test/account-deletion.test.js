@@ -21,7 +21,7 @@ async function start(t, {dummyLogin = false} = {}) {
 }
 
 function seedLearner(db, uid) {
-  db.prepare('INSERT INTO students (uid, phone, name) VALUES (?, ?, ?) ON CONFLICT (uid) DO UPDATE SET name=excluded.name')
+  db.prepare('INSERT INTO users (uid, phone, name) VALUES (?, ?, ?) ON CONFLICT (uid) DO UPDATE SET name=excluded.name')
     .run(uid, '+919000000001', 'Asha');
   db.prepare("INSERT INTO courses (id, title, description, price) VALUES ('c1', 'Course', 'Notes', 10000)").run();
   db.prepare(`INSERT INTO tests (id, course, title, questions) VALUES ('t1', 'c1', 'Test', '[]')`).run();
@@ -59,25 +59,25 @@ test('DELETE /me needs confirmation and a fresh sign-in, then erases personal da
   const stale = await request('/me', 'student', 'DELETE', {confirm: 'DELETE'});
   assert.equal(stale.status, 403);
   assert.equal((await stale.json()).code, 'recent-login-required');
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM students WHERE uid=?').get('student').n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users WHERE uid=?').get('student').n, 1);
 
   freshLogin('student');
   assert.equal((await request('/me', 'student', 'DELETE', {confirm: 'DELETE'})).status, 204);
-  for (const table of ['attempts', 'messages', 'reviews', 'tickets', 'referrals', 'exam_sessions', 'student_schedules']) {
+  for (const table of ['attempts', 'messages', 'reviews', 'tickets', 'referrals', 'exam_sessions', 'user_schedules']) {
     assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE uid=?`).get('student').n, 0, table);
   }
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM students WHERE uid=?').get('student').n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users WHERE uid=?').get('student').n, 0);
   const order = db.prepare("SELECT uid, amount, transaction_ref AS ref FROM orders WHERE id='o1'").get();
   assert.match(order.uid, /^deleted-/);
   assert.equal(order.amount, 10000);
   assert.equal(order.ref, 'UPI1234');
-  assert.deepEqual({...db.prepare('SELECT phone, name, disabled FROM students WHERE uid=?').get(order.uid)},
+  assert.deepEqual({...db.prepare('SELECT phone, name, disabled FROM users WHERE uid=?').get(order.uid)},
     {phone: 'deleted', name: 'Deleted account', disabled: 1});
 
   // The same number can register again, but starts with nothing.
   const me = await (await request('/me', 'student')).json();
   assert.deepEqual(me.purchases, []);
-  const admin = await (await request('/admin/students', 'admin')).json();
+  const admin = await (await request('/admin/users', 'admin')).json();
   assert.deepEqual(admin.map(item => item.uid).sort(), ['admin', 'student']);
   assert.equal(admin.some(item => item.uid.startsWith('deleted-')), false);
 });
@@ -89,6 +89,22 @@ test('administrators cannot delete themselves and the dummy sign-in skips the fr
   const local = await start(t, {dummyLogin: true});
   await local.request('/me', 'student');
   assert.equal((await local.request('/me', 'student', 'DELETE', {confirm: 'DELETE'})).status, 204);
+});
+
+test('a deleted account can complete signup again with the same email and username', async t => {
+  const {db, request, freshLogin} = await start(t, {dummyLogin: true});
+  db.prepare(`INSERT INTO users (uid, phone, name, email, username, mobile)
+    VALUES ('student', '+919000000001', 'Asha', 'asha@example.com', 'asha', '9000000001')`).run();
+  freshLogin('student');
+  assert.equal((await request('/me', 'student', 'DELETE', {confirm: 'DELETE'})).status, 204);
+
+  const signup = await request('/auth/email-otp/send', null, 'POST', {
+    email: 'asha@example.com', username: 'asha', purpose: 'signup',
+  });
+  assert.equal(signup.status, 200);
+  const body = await signup.json();
+  assert.equal(body.dummyCode, '123456');
+  assert.equal(typeof body.challengeId, 'string');
 });
 
 test('public deletion requests are generic, deduplicated and handled by admins', async t => {
@@ -116,7 +132,7 @@ test('public deletion requests are generic, deduplicated and handled by admins',
   assert.equal((await request(`/admin/deletion-requests/${mine.id}/complete`, 'student', 'POST')).status, 403);
   const done = await request(`/admin/deletion-requests/${mine.id}/complete`, 'admin', 'POST');
   assert.deepEqual(await done.json(), {resolution: 'deleted'});
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM students WHERE phone=?').get('+919000000001').n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone=?').get('+919000000001').n, 0);
   assert.equal((await request(`/admin/deletion-requests/${mine.id}/complete`, 'admin', 'POST')).status, 409);
 
   const unknown = list.find(item => item.phone === '+919111111111');

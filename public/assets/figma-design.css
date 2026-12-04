@@ -480,6 +480,7 @@ body { background: linear-gradient(180deg, #edf6ff 0, var(--bg) 17rem, var(--bg)
 .admin-area-card :is(strong, small) { min-width: 0; overflow-wrap: anywhere; }
 main:is([data-page="admin"], [data-page="admin-publish-test"]):has(.admin-section-toolbar) > :is(.lead, .admin-analytics) { display: none; }
 @media (max-width: 700px) {
+  #auth-form .auth-alternatives { gap: .5rem; }
   .admin-analytics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
   .admin-stat { padding: .75rem; gap: .55rem; }
   .admin-stat-icon { width: 2.25rem; height: 2.25rem; border-radius: .7rem; }
@@ -1634,6 +1635,39 @@ body:has(#main[data-page="signin"]) .header-notifications { display: none; }
   box-shadow: 0 5px 14px rgba(24, 94, 157, .1);
 }
 #auth-form form { gap: 1rem; }
+#auth-form .signup-target-exams {
+  min-width: 0;
+  margin: .15rem 0 0;
+  padding: 0;
+  border: 0;
+}
+#auth-form .signup-target-exams legend {
+  margin-bottom: .65rem;
+  color: #183d64;
+  font-size: .9rem;
+  font-weight: 800;
+}
+#auth-form .signup-target-exams .muted {
+  display: block;
+  margin-top: .55rem;
+}
+#auth-form .auth-alternatives {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+  margin-top: .15rem;
+}
+#auth-form .auth-alternatives > button {
+  width: 100%;
+  min-width: 0;
+  min-height: 3rem;
+  padding-inline: .55rem;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+  font-size: .88rem;
+}
 #auth-form .field > label { color: #183d64; font-size: .9rem; }
 #auth-form .field small { font-size: .78rem; line-height: 1.5; }
 #auth-form .exam-choice-grid { gap: .6rem; }

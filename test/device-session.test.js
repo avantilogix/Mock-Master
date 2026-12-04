@@ -63,35 +63,35 @@ test('a second device is refused with a clear message until the first signs out'
   assert.equal((await request('/me', 'student', {device: A})).status, 403);
 });
 
-test('other students and admins are unaffected, and an admin can free a stuck device', async t => {
+test('other users and admins are unaffected, and an admin can free a stuck device', async t => {
   const {db, request} = await start(t);
   assert.equal((await request('/me', 'student', {device: A})).status, 200);
   assert.equal((await request('/me', 'other', {device: B})).status, 200);
   assert.equal((await request('/me', 'admin', {device: A})).status, 200);
   assert.equal((await request('/me', 'admin', {device: B})).status, 200);
 
-  const listed = (await (await request('/admin/students', 'admin')).json()).find(item => item.uid === 'student');
+  const listed = (await (await request('/admin/users', 'admin')).json()).find(item => item.uid === 'student');
   assert.equal(listed.device.name, 'MissionSelectionSecureApp/26 Pixel');
-  assert.equal((await request('/admin/students/student/device', 'student', {device: A, method: 'DELETE'})).status, 403);
+  assert.equal((await request('/admin/users/student/device', 'student', {device: A, method: 'DELETE'})).status, 403);
   assert.equal((await request('/me', 'student', {device: B})).status, 403);
-  assert.equal((await request('/admin/students/student/device', 'admin', {device: A, method: 'DELETE'})).status, 204);
+  assert.equal((await request('/admin/users/student/device', 'admin', {device: A, method: 'DELETE'})).status, 204);
   assert.equal((await request('/me', 'student', {device: B})).status, 200);
-  const afterReset = (await (await request('/admin/students', 'admin')).json()).find(item => item.uid === 'student');
+  const afterReset = (await (await request('/admin/users', 'admin')).json()).find(item => item.uid === 'student');
   assert.equal(afterReset.device.name, 'MissionSelectionSecureApp/26 Pixel');
-  assert.equal(db.prepare("SELECT device_id AS id FROM students WHERE uid='student'").get().id, B);
+  assert.equal(db.prepare("SELECT device_id AS id FROM users WHERE uid='student'").get().id, B);
 });
 
 test('an abandoned device expires after the lease and disabling or deleting frees the account', async t => {
   const {db, request} = await start(t);
   await request('/me', 'student', {device: A});
-  db.prepare("UPDATE students SET device_seen_at=? WHERE uid='student'")
+  db.prepare("UPDATE users SET device_seen_at=? WHERE uid='student'")
     .run(new Date(Date.now() - DEVICE_LEASE_MS - 1000).toISOString());
   assert.equal((await request('/me', 'student', {device: B})).status, 200);
 
   assert.equal((await request('/me/disable', 'student', {device: B, method: 'POST'})).status, 204);
-  assert.equal(db.prepare("SELECT device_id AS id FROM students WHERE uid='student'").get().id, '');
+  assert.equal(db.prepare("SELECT device_id AS id FROM users WHERE uid='student'").get().id, '');
   // Account deletion works from any device, even with another one active.
-  db.prepare("UPDATE students SET disabled=0, device_id=? WHERE uid='student'").run(A);
+  db.prepare("UPDATE users SET disabled=0, device_id=? WHERE uid='student'").run(A);
   const deleted = await request('/me', 'student', {device: B, method: 'DELETE', body: {confirm: 'DELETE'}});
   assert.equal(deleted.status, 403);
   assert.equal((await deleted.json()).code, 'recent-login-required');
@@ -107,7 +107,7 @@ test('the dummy sign-in does not enforce the one-device rule unless asked', asyn
 });
 
 test('Firebase device store claims atomically, releases only for the owner and resets', async () => {
-  const data = new Map([['students/u1', {phone: '+919000000001'}]]);
+  const data = new Map([['users/u1', {phone: '+919000000001'}]]);
   const db = {
     collection: name => ({doc: id => ({path: `${name}/${id}`,
       async set(value, options) { data.set(`${name}/${id}`, options?.merge ? {...data.get(`${name}/${id}`), ...value} : value); }})}),
@@ -127,10 +127,10 @@ test('Firebase device store claims atomically, releases only for the owner and r
   assert.equal(await store.claim('u1', B, 'iPhone', base + 1000), false);
   assert.equal(await store.claim('u1', A, 'Pixel', base + 600_000), true);
   await store.release('u1', B);
-  assert.equal(data.get('students/u1').deviceId, A);
+  assert.equal(data.get('users/u1').deviceId, A);
   await store.release('u1', A);
-  assert.equal(data.get('students/u1').deviceId, '');
+  assert.equal(data.get('users/u1').deviceId, '');
   assert.equal(await store.claim('u1', B, 'iPhone', base + 2000), true);
   await store.reset('u1');
-  assert.deepEqual({...data.get('students/u1')}, {phone: '+919000000001', deviceId: '', deviceSeenAt: '', deviceName: ''});
+  assert.deepEqual({...data.get('users/u1')}, {phone: '+919000000001', deviceId: '', deviceSeenAt: '', deviceName: ''});
 });

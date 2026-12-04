@@ -22,7 +22,7 @@ export function referralRewardAdmin(ctx) {
     amount.value = String(config.amount);
     summary.replaceChildren(el('span', {class: 'badge'}, config.isDefault ? 'DEFAULT' : 'CUSTOM'),
       el('h3', {}, `${rupees(config.amount)} credit per referral`),
-      el('p', {class: 'muted'}, 'Students see this amount on their Referrals page. It applies to new referrals only; credits already earned do not change.'));
+      el('p', {class: 'muted'}, 'Users see this amount on their Referrals page. It applies to new referrals only; credits already earned do not change.'));
     reset.disabled = config.isDefault;
   };
   bindForm(form, save, feedback, async () => {

@@ -46,7 +46,11 @@ export function showEbookStore(main, ctx, action) {
 
 function paymentPanel(target, ctx, book, action) {
   loadInto(target, ctx, async () => {
+    target.replaceChildren();
     const {order, amount, onlinePayment} = await api(`/ebooks/${idPart(book.id)}/payment`, {ctx, auth: true});
+    const safeAmount = Number.isFinite(Number(amount)) ? Number(amount) : 0;
+    const safeTitle = typeof book.title === 'string' && book.title.trim() &&
+      !['null', 'undefined'].includes(book.title.trim().toLowerCase()) ? book.title.trim() : 'E-Book';
     if (order?.status === 'approved') {
       target.replaceChildren(el('div', {class: 'payment-status'},
         el('h2', {}, 'E-Book Unlocked'), el('p', {}, 'Your payment has been approved. Open the reader below.'),
@@ -56,31 +60,41 @@ function paymentPanel(target, ctx, book, action) {
     if (order?.status === 'pending') {
       target.replaceChildren(el('div', {class: 'payment-status pending'},
         el('span', {class: 'status-icon'}, '◷'), el('h2', {}, 'Payment Under Review'),
-        el('p', {}, 'An earlier manual payment is still being verified by the admin. Your e-book will unlock after approval.'),
-        el('dl', {class: 'payment-summary'}, el('dt', {}, 'Amount'), el('dd', {}, priceText(amount)),
+        el('p', {}, `The ${safeTitle} payment is under review. It will unlock after confirmation.`),
+        el('dl', {class: 'payment-summary'}, el('dt', {}, 'Amount'), el('dd', {}, priceText(safeAmount)),
           el('dt', {}, 'Reference'), el('dd', {}, order.reference))));
       return;
     }
     const onlineFeedback = status();
-    const onlineButton = button(`Pay ${priceText(amount)} online`);
+    const onlineButton = button(`Make payment · ${priceText(safeAmount)}`);
     onlineButton.addEventListener('click', () => run(onlineButton, onlineFeedback, async () => {
       const dialog = target.closest('dialog');
       try {
-        await payWithRazorpay({ctx, ebookId: book.id, expectedAmount: amount,
+        await payWithRazorpay({ctx, ebookId: book.id, expectedAmount: safeAmount,
           onOpen: () => dialog?.close(), onFailed: message => say(onlineFeedback, message, true)});
       } catch (error) {
         if (dialog && !dialog.open && dialog.isConnected) dialog.showModal();
+        if (error.code === 'payment-cancelled') {
+          say(onlineFeedback, 'Payment cancelled. No amount was charged.');
+          return;
+        }
         throw error;
       }
-      action.purchased(book.title);
-    }, 'Starting secure payment…'));
-    const canPay = onlinePayment && amount >= 100;
+      action.purchased(safeTitle);
+    }, ''));
+    const canPay = onlinePayment && safeAmount >= 100;
     target.replaceChildren(
       order?.status === 'rejected' ? el('div', {class: 'rejection', role: 'alert'},
         el('strong', {}, 'Earlier Payment Not Approved'),
         el('p', {}, order.reviewNote || 'You can pay again online below.')) : null,
+      el('section', {class: 'checkout-summary', 'aria-label': 'Payment summary'},
+        el('p', {class: 'checkout-course-name'}, safeTitle),
+        el('h2', {}, 'Payment summary'),
+        el('dl', {class: 'coupon-totals'},
+          el('dt', {}, 'E-Book price'), el('dd', {}, priceText(safeAmount)),
+          el('dt', {}, 'Amount to pay'), el('dd', {}, priceText(safeAmount)))),
       el('section', {class: 'checkout-coupon online-payment', 'aria-label': 'Pay online'},
-        el('strong', {}, 'Pay online with Razorpay'),
+        el('strong', {}, 'Secure online payment'),
         el('p', {class: 'muted'}, canPay ?
           'Pay securely by UPI, card, net banking or wallet. Your e-book unlocks as soon as the payment is confirmed.' :
           onlinePayment ? 'Online payments require a minimum amount of ₹1.' : 'Online payment is not available right now.'),
@@ -98,7 +112,8 @@ export function showEbook(main, ctx, bookId, action) {
     if (!book) throw new Error('E-book not found.');
     const orders = ctx.user ? await api('/ebook-orders', {ctx, auth: true}) : [];
     const order = orders.find(item => item.ebook === book.id);
-    title.textContent = book.title;
+    title.textContent = typeof book.title === 'string' && book.title.trim() &&
+      !['null', 'undefined'].includes(book.title.trim().toLowerCase()) ? book.title.trim() : 'E-Book';
     content.replaceChildren(...(book.description ? [el('p', {class: 'lead'}, book.description)] : []));
     if (!ctx.user) {
       content.append(action.signInLink('Sign In to Purchase'));

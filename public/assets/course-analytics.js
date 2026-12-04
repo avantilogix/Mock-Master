@@ -6,7 +6,7 @@ const money = value => new Intl.NumberFormat('en-IN', {style: 'currency', curren
 export function courseAnalyticsPanel(ctx) {
   const searchCourses = el('input', {type: 'search', 'aria-label': 'Search courses', placeholder: 'Search courses…'});
   const course = el('select', {'aria-label': 'Select course'});
-  const search = el('input', {type: 'search', maxlength: '200', placeholder: 'Student name, email or phone'});
+  const search = el('input', {type: 'search', maxlength: '200', placeholder: 'User name, email or phone'});
   const from = el('input', {type: 'date'}), to = el('input', {type: 'date'});
   const pageSize = el('select', {}, ...[10, 20, 50].map(size => el('option', {value: String(size)}, String(size))));
   pageSize.value = '20';
@@ -14,7 +14,7 @@ export function courseAnalyticsPanel(ctx) {
   const feedback = status();
   const report = el('div', {class: 'course-analytics-report'});
   const form = el('form', {class: 'course-analytics-filters'},
-    field('Search students', search), field('From date (IST)', from), field('To date (IST)', to),
+    field('Search users', search), field('From date (IST)', from), field('To date (IST)', to),
     field('Rows per page', pageSize), apply, feedback);
   const node = panel('Course-Wise Analytics', field('Search courses', searchCourses), field('Select course', course),
     el('p', {class: 'muted'}, 'Revenue includes approved course payments only.'),
@@ -41,12 +41,12 @@ export function courseAnalyticsPanel(ctx) {
       if (!ctx.current() || current !== version) return;
       const summary = result.summary;
       const cards = el('div', {class: 'grid'}, ...[
-        ['Course Name', result.course.title], ['Total Students Purchased', String(summary.students)],
+        ['Course Name', result.course.title], ['Total Users Purchased', String(summary.students)],
         ['Total Successful Purchases', String(summary.successfulPurchases)], ['Total Revenue', money(summary.grossRevenue)],
         ['Average Revenue Per Purchase', money(summary.averageRevenue)],
       ].map(([label, value]) => el('article', {class: 'panel'}, el('h3', {}, label), el('strong', {}, value))));
       const table = el('table', {class: 'course-analytics-table'},
-        el('thead', {}, el('tr', {}, ...['Student Name', 'Email', 'Phone', 'Course Name', 'Purchase Date', 'Amount Paid',
+        el('thead', {}, el('tr', {}, ...['User Name', 'Email', 'Phone', 'Course Name', 'Purchase Date', 'Amount Paid',
           'Payment Status', 'Transaction ID'].map(label => el('th', {scope: 'col'}, label)))),
         el('tbody', {}, ...result.purchases.map(row => el('tr', {},
             ...[row.name || 'Not provided', row.email || 'Not provided', row.phone || 'Not provided', row.courseName,

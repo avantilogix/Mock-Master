@@ -45,7 +45,7 @@ export function couponAdmin(ctx) {
         field('Discount value', value), field('Maximum users', max),
         field('Start time (IST)', starts), field('End time (IST)', ends)),
       el('label', {class: 'choice'}, active, 'Coupon enabled'),
-      el('p', {class: 'muted'}, 'Once per student across all courses. Pending payments reserve a slot; rejection releases it.'),
+      el('p', {class: 'muted'}, 'Once per user across all courses. Pending payments reserve a slot; rejection releases it.'),
       el('div', {class: 'actions'}, save, cancel), message);
     bindForm(form, save, message, async () => {
       const body = {code: code.value.trim().toUpperCase(), discountType: type.value,

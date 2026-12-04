@@ -46,7 +46,7 @@ test('Firebase deletion erases personal records, re-owns payments, removes the l
   const {db, data} = fakeFirestore();
   const deleted = [];
   const auth = {deleteUser: async uid => { deleted.push(uid); }};
-  data.set('students/u1', {phone: '+919000000001', name: 'Asha'});
+  data.set('users/u1', {phone: '+919000000001', name: 'Asha'});
   data.set('referrals/u1', {code: 'MSX'});
   data.set('orders/o1', {uid: 'u1', amount: 100, couponCode: 'SAVE', transactionRef: 'UPI1'});
   data.set('coupons/SAVE/redemptions/u1', {orderId: 'o1'});
@@ -63,7 +63,7 @@ test('Firebase deletion erases personal records, re-owns payments, removes the l
 
   assert.equal(await store.findUidByPhone('+919000000001'), 'u1');
   await store.deleteAccount('u1');
-  for (const key of ['students/u1', 'referrals/u1', 'attempts/a1', 'attemptReviews/a1', 'messages/m1', 'reviews/r1',
+  for (const key of ['users/u1', 'referrals/u1', 'attempts/a1', 'attemptReviews/a1', 'messages/m1', 'reviews/r1',
     'tickets/k1', 'examSessions/s1', 'coupons/SAVE/redemptions/u1']) assert.equal(data.has(key), false, key);
   assert.equal(data.has('attempts/a2'), true);
   const owner = data.get('orders/o1').uid;
@@ -72,7 +72,7 @@ test('Firebase deletion erases personal records, re-owns payments, removes the l
   assert.equal(data.get(`coupons/SAVE/redemptions/${owner}`).orderId, 'o1');
   assert.deepEqual({...data.get('physicalOrders/p1')}, {uid: owner, address: '', amount: 50});
   assert.equal(data.get('ebookOrders/e1').uid, owner);
-  assert.equal(data.get(`students/${owner}`).deleted, true);
+  assert.equal(data.get(`users/${owner}`).deleted, true);
   assert.deepEqual(deleted, ['u1']);
   assert.equal(await store.findUidByPhone('+919000000001'), null);
 

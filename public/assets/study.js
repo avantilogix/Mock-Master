@@ -533,10 +533,17 @@ export function showVideo(main, ctx, courseId, videoId, query) {
     const download = downloadsEnabled ? saveControl(ctx, {type: 'course-video', id: String(videoId), courseId,
       title: video.title, videoLink: `/videos/${idPart(videoId)}/link`}) : null;
     download?.classList.add('video-download-action');
+    const playbackUrl = new URL(url, location.origin).href;
+    const feedback = status();
+    const player = el('video', {class: 'chapter-video', src: playbackUrl, controls: '', controlslist: 'nodownload',
+      preload: 'metadata', playsinline: '', 'aria-label': video.title});
+    player.load();
+    player.addEventListener('error', () => say(feedback,
+      'The video could not be opened. Please check your connection and try again.', true));
     content.replaceChildren(el('section', {class: 'panel'},
       download,
-      el('video', {class: 'chapter-video', src: url, controls: '', controlslist: 'nodownload',
-        preload: 'metadata', playsinline: '', 'aria-label': video.title})));
+      player,
+      feedback));
   });
 }
 

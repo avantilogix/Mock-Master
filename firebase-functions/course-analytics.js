@@ -51,7 +51,7 @@ export function courseAnalytics(course, orders, query) {
   const sum = key => successful.reduce((total, row) => total + row[key], 0);
   const grossRevenue = sum('amount');
   return {course: {id: course.id, title: course.title}, summary: {
-    students: new Set(successful.map(row => row.uid)).size, successfulPurchases: successful.length,
+    users: new Set(successful.map(row => row.uid)).size, successfulPurchases: successful.length,
     grossRevenue,
     averageRevenue: successful.length ? Math.round(grossRevenue / successful.length) : 0,
     duplicates: rows.filter(row => row.duplicate).length,

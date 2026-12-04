@@ -28,7 +28,7 @@ test('Razorpay input validation rejects missing fields and amounts under one rup
 
 test('online course payment creates a server-priced order and unlocks access only after a valid signature', async t => {
   const db = openDatabase(':memory:');
-  for (const uid of ['student', 'other']) db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run(uid, uid);
+  for (const uid of ['student', 'other']) db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run(uid, uid);
   db.prepare('INSERT INTO courses(id,title,description,price) VALUES (?,?,?,?)').run('one', 'Course one', 'Notes', 10000);
   db.prepare('INSERT INTO courses(id,title,description,price) VALUES (?,?,?,?)').run('cheap', 'Cheap', 'Notes', 50);
   let created = 0;
@@ -66,7 +66,7 @@ test('online course payment creates a server-priced order and unlocks access onl
 
 test('online payments report 503 when Razorpay is not configured', async t => {
   const db = openDatabase(':memory:');
-  db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run('student', 'student');
+  db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run('student', 'student');
   const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'})}).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
@@ -78,7 +78,7 @@ test('online payments report 503 when Razorpay is not configured', async t => {
 test('e-book online payments use the book price and unlock only for the verified buyer', async t => {
   const db = openDatabase(':memory:');
   for (const uid of ['student', 'other', 'pending', 'rejected']) {
-    db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run(uid, uid);
+    db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run(uid, uid);
   }
   const pdf = await PDFDocument.create();
   pdf.addPage();
@@ -134,7 +134,7 @@ test('e-book online payments use the book price and unlock only for the verified
 
 test('e-book checkout reports an unconfigured online gateway', async t => {
   const db = openDatabase(':memory:');
-  db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run('student', 'student');
+  db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run('student', 'student');
   db.prepare('INSERT INTO ebooks(id,title,description,price,pages,pdf,created_at) VALUES (?,?,?,?,?,?,?)')
     .run('book', 'E-book', 'Notes', 100, 1, Buffer.from('pdf'), '2025-01-01');
   const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'})}).listen(0, '127.0.0.1');

@@ -168,7 +168,7 @@ export async function buildStudentResultsPdf(test, results) {
     heading('STUDENT RESULTS');
     if (!results.length) {
       write('No completed attempts yet.', {size: 12, color: '#526981', gap: 8});
-      write('Results will appear here after students submit their tests.', {color: '#526981'});
+      write('Results will appear here after users submit their tests.', {color: '#526981'});
       return;
     }
     const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;

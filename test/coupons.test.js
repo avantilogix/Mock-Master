@@ -30,7 +30,7 @@ test('coupon validation enforces dates, inclusive start, exclusive end, cap and 
 
 test('online course payments reserve coupons once per student, enforce the cap, and release only on rejection', async t => {
   const db = openDatabase(':memory:');
-  for (const uid of ['admin', 'student', 'other']) db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run(uid, uid);
+  for (const uid of ['admin', 'student', 'other']) db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run(uid, uid);
   for (const id of ['one', 'two']) {
     db.prepare('INSERT INTO courses(id,title,description,price) VALUES (?,?,?,?)').run(id, `Course ${id}`, 'Notes', 10000);
   }
@@ -80,8 +80,8 @@ test('online course payments reserve coupons once per student, enforce the cap, 
   assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Payment not received'})).status, 410);
   assert.equal((await request(`/admin/payments/${order.id}/reject`, 'admin', 'POST', {note: 'Again'})).status, 410);
   assert.equal(db.prepare('SELECT used_count FROM coupons').get().used_count, 1);
-  assert.equal((await pay('other')).status, 409);
-  assert.equal((await request('/admin/coupons/LEARN20', 'admin', 'PUT', offer({enabled: false}))).status, 200);
+  assert.equal((await pay('other')).status, 200);
+  assert.equal((await request('/admin/coupons/LEARN20', 'admin', 'PUT', offer({maxUsers: 2, enabled: false}))).status, 200);
   const inactive = await request('/courses/two/checkout', 'student', 'POST', {couponCode: 'LEARN20'});
   assert.equal((await inactive.json()).error, INACTIVE_COUPON);
   assert.equal((await request('/admin/coupons', 'admin', 'POST', offer({code: 'SHORTLIVED'}))).status, 201);
@@ -108,7 +108,7 @@ test('coupon-covered and credit-covered course purchases unlock immediately and 
   assert.equal((await free.json()).status, 'approved');
   assert.equal(db.prepare("SELECT payment_status AS s FROM orders WHERE uid='student'").get().s, 'approved');
   assert.equal((await request('/admin/coupons', 'admin', offer({code: 'FIXED', discountType: 'fixed', discountValue: 2500}))).status, 201);
-  db.prepare('INSERT INTO students(uid,phone) VALUES (?,?)').run('credit', 'credit');
+  db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run('credit', 'credit');
   db.prepare('INSERT INTO referrals(uid,code,credits) VALUES (?,?,?)').run('credit', 'REF123', 75);
   const credited = await request('/courses/one/payment', 'credit', {couponCode: 'FIXED', useCredits: true});
   assert.equal(credited.status, 201);

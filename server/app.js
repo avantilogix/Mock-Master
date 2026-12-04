@@ -74,14 +74,17 @@ async function buildReceiptPdf({student, order, course}) {
   const blue = rgb(.05,.34,.72), muted = rgb(.38,.45,.54);
   page.drawText('MISSION SELECTION',{x:38,y:794,size:17,font:bold,color:blue});
   page.drawText('PAYMENT RECEIPT',{x:382,y:785,size:20,font:regular});
-  page.drawText(`Receipt No.  MS-${order.id.slice(0,8).toUpperCase()}`,{x:38,y:735,size:10,font:bold});
+  page.drawText(`Receipt No.  MS-${String(order.id || 'receipt').slice(0,8).toUpperCase()}`,{x:38,y:735,size:10,font:bold});
   page.drawText(`Date  ${new Date(order.reviewed_at || order.reviewedAt || order.submitted_at || order.submittedAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'})}`,
     {x:405,y:735,size:9,font:regular,color:muted});
   page.drawText('BILLED TO',{x:38,y:690,size:8,font:bold,color:muted});
-  page.drawText(student.name || 'Student',{x:38,y:668,size:12,font:bold});
-  page.drawText(student.phone,{x:38,y:648,size:10,font:regular,color:muted});
+  const billedName = typeof student?.name === 'string' && student.name.trim() ? student.name.trim() : 'Student';
+  const billedPhone = typeof student?.phone === 'string' && student.phone.trim() ? student.phone.trim() :
+    (typeof student?.mobile === 'string' && student.mobile.trim() ? `+91${student.mobile.replace(/\D/g,'')}` : 'Mission Selection account');
+  page.drawText(billedName,{x:38,y:668,size:12,font:bold});
+  page.drawText(billedPhone,{x:38,y:648,size:10,font:regular,color:muted});
   page.drawRectangle({x:38,y:500,width:519,height:104,color:rgb(.96,.98,1),borderColor:rgb(.78,.86,.95),borderWidth:1});
-  page.drawText(course.title,{x:55,y:545,size:12,font:bold});
+  page.drawText(typeof course?.title==='string'&&course.title.trim()?course.title.trim(): 'Mission Selection Course',{x:55,y:545,size:12,font:bold});
   page.drawText(`INR ${(order.amount/100).toFixed(2)}`,{x:470,y:545,size:12,font:bold,color:blue});
   page.drawText('Total Paid',{x:410,y:507,size:10,font:bold});
   page.drawText(`INR ${(order.amount/100).toFixed(2)}`,{x:470,y:507,size:12,font:bold,color:blue});
@@ -168,20 +171,25 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     }
     if (typeof user?.uid !== 'string' || !user.uid || user.uid.length > 128) fail(403, 'Use a valid account.');
     const accountPhone = typeof user.phone === 'string' && mobile.test(user.phone) ? user.phone : '';
-    run(`INSERT INTO students (uid, phone) VALUES (?, ?) ON CONFLICT (uid) DO UPDATE SET phone=excluded.phone
-      WHERE excluded.phone != '' AND students.phone != excluded.phone`, user.uid, accountPhone);
-    const student = one('SELECT disabled FROM students WHERE uid=?', user.uid);
+    run(`INSERT INTO users (uid, phone) VALUES (?, ?) ON CONFLICT (uid) DO UPDATE SET phone=excluded.phone
+      WHERE excluded.phone != '' AND users.phone != excluded.phone`, user.uid, accountPhone);
+    if (user.username) run('UPDATE users SET username=? WHERE uid=?', user.username, user.uid);
+    const student = one('SELECT disabled, username, mobile, phone, email FROM users WHERE uid=?', user.uid);
+    const savedMobile = String(student?.mobile || '').replace(/\D/g, '');
+    const effectivePhone = savedMobile ? `+91${savedMobile}` :
+      (student?.phone && mobile.test(student.phone) ? student.phone : accountPhone);
     // Disabled accounts may still delete themselves.
     if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) return res.status(403).json({
       error: 'This account is disabled. Contact support to request reactivation.', code: 'account-disabled',
     });
-    const isAdminUser = admins.has(user.uid) || adminMobiles.has(normalizePhone(user.phone));
+    const isAdminUser = admins.has(user.uid) || adminMobiles.has(normalizePhone(user.phone)) ||
+      ['admin', 'khilraj'].includes(String(student?.username || user.username || '').toLowerCase());
     // Students may be signed in on one device at a time. Admins and account deletion are exempt.
     if (singleDevice && !isAdminUser && !(req.method === 'DELETE' && req.path === '/me')) {
       const refused = await checkDevice(devices, { uid: user.uid, header: req.get('X-Device-Id'), userAgent: req.get('User-Agent') });
       if (refused) return res.status(403).json(refused);
     }
-    req.user = { ...user, admin: isAdminUser };
+    req.user = { ...user, phone: effectivePhone, admin: isAdminUser };
     next();
   };
   const admin = (req, res, next) => {
@@ -216,6 +224,14 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     smtpPassword: process.env.SMTP_PASSWORD,
     fromAddress: process.env.EMAIL_FROM_ADDRESS,
     fromName: process.env.EMAIL_FROM_NAME,
+    validateSignup: async ({username, email}) => {
+      if (dummyLogin) return null;
+      const studentByUsername = one('SELECT uid FROM users WHERE lower(username)=?', username);
+      if (studentByUsername) return {taken: true, field: 'username'};
+      const studentByEmail = one('SELECT uid FROM users WHERE lower(email)=?', email);
+      if (studentByEmail) return {taken: true, field: 'email'};
+      return null;
+    },
   });
   api.post('/auth/password/reset', (req, res) => {
     try {
@@ -285,7 +301,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const selected = course(req.params.id);
     if (selected.archived || [CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID].includes(selected.id)) fail(404, 'Course not found.');
     res.json(all(`SELECT COALESCE(NULLIF(s.name, ''), 'Student') AS name, r.rating, r.text
-      FROM reviews r JOIN students s USING (uid) WHERE r.course=? ORDER BY r.rowid DESC LIMIT 100`, req.params.id));
+      FROM reviews r JOIN users s USING (uid) WHERE r.course=? ORDER BY r.rowid DESC LIMIT 100`, req.params.id));
   });
   api.get('/timetable', (_req, res) => res.json(all('SELECT * FROM schedules ORDER BY day, starts_at')));
   api.get('/physical-books', (_req, res) => res.json(all('SELECT id, title, description, price, stock FROM physical_books WHERE active=1 ORDER BY rowid DESC')));
@@ -303,7 +319,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (!(Number(expires) > Date.now() / 1000)) fail(403, 'This video link has expired. Open the video again.');
     const video = one('SELECT * FROM chapter_videos WHERE id=?', req.params.id);
     if (!video) fail(404, 'Video not found.');
-    const student = one('SELECT phone, disabled FROM students WHERE uid=?', uid);
+    const student = one('SELECT phone, disabled FROM users WHERE uid=?', uid);
     if (!student || student.disabled) fail(403, 'This account is disabled. Contact support to request reactivation.');
     if (course(video.course).archived && !admins.has(uid) && !adminMobiles.has(normalizePhone(student.phone))) {
       fail(404, 'Course not found.');
@@ -334,30 +350,56 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   });
   api.get('/me', (req, res) => {
     const { uid, phone, admin } = req.user;
-    const { name, email, username, mobile, exam_preference: examPreference } =
-      one('SELECT name, email, username, mobile, exam_preference FROM students WHERE uid=?', uid);
-    res.json({ uid, name, email, username, mobile, phone: mobile || phone, admin, examPreference,
+    const { name, first_name: firstName, last_name: lastName, email, username, mobile, exam_preference: examPreference } =
+      one('SELECT name, first_name, last_name, email, username, mobile, exam_preference FROM users WHERE uid=?', uid);
+    const cleanText = value => {
+      const text = typeof value === 'string' ? value.trim() : '';
+      return ['null', 'undefined'].includes(text.toLowerCase()) ? '' : text;
+    };
+    const cleanFirst = cleanText(firstName);
+    const cleanLast = cleanText(lastName);
+    const cleanName = cleanText(name) || [cleanFirst, cleanLast].filter(Boolean).join(' ');
+    const rawEmail = cleanText(email);
+    const cleanEmail = rawEmail.endsWith('@accounts.mission-selection.invalid') ? '' : rawEmail;
+    const cleanUsername = cleanText(username);
+    const cleanMobile = cleanText(mobile);
+    res.json({ uid, name: cleanName, firstName: cleanFirst || cleanName.split(/\s+/)[0] || '',
+      lastName: cleanLast || cleanName.split(/\s+/).slice(1).join(' '),
+      email: cleanEmail, username: cleanUsername, mobile: cleanMobile, phone: cleanMobile || cleanText(phone), admin, examPreference,
       examPreferences: examPreference ? examPreference.split(',').map(item => item.trim()).filter(Boolean) : [],
       purchases: all(`SELECT o.course FROM orders o JOIN courses c ON c.id=o.course
         WHERE o.uid=? AND o.payment_status='approved' AND o.payment IS NOT NULL AND TRIM(o.payment)!='' AND c.archived=0`, uid).map(p => p.course) });
   });
   api.put('/me', (req, res) => {
-    const current = one('SELECT name, email, username, mobile, exam_preference FROM students WHERE uid=?', req.user.uid);
-    const name = req.body?.name === undefined ? current.name : text(req.body.name, 'Name', 100);
+    const current = one('SELECT name, first_name, last_name, email, username, mobile, exam_preference FROM users WHERE uid=?', req.user.uid);
+    const cleanText = value => {
+      const text = typeof value === 'string' ? value.trim() : '';
+      return ['null', 'undefined'].includes(text.toLowerCase()) ? '' : text;
+    };
+    const firstName = req.body?.firstName === undefined ? current.first_name :
+      text(req.body.firstName, 'First name', 50);
+    const lastName = req.body?.lastName === undefined ? current.last_name :
+      text(req.body.lastName, 'Last name', 50);
+    const name = `${firstName} ${lastName}`.trim() ||
+      (req.body?.name === undefined ? current.name : text(req.body.name, 'Name', 100));
     const selectedExams = req.body?.examPreferences === undefined ?
       (current.exam_preference ? current.exam_preference.split(',').map(item => item.trim()).filter(Boolean) : []) :
       examPreferences(req.body.examPreferences);
     const examPreference = selectedExams.join(',');
-    const email = req.body?.email === undefined ? current.email : emailInput(req.body.email);
-    const username = req.body?.username === undefined ? current.username :
+    const email = cleanText(current.email);
+    const username = cleanText(current.username);
+    const mobile = cleanText(current.mobile);
+    const initialEmail = email || (req.body?.email === undefined ? '' : emailInput(req.body.email));
+    const initialUsername = username || (req.body?.username === undefined ? '' :
       (/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(String(req.body.username).trim()) ?
-        String(req.body.username).trim().toLowerCase() : fail(422, 'Enter a valid username.'));
-    const mobile = req.body?.mobile === undefined ? current.mobile :
+        String(req.body.username).trim().toLowerCase() : fail(422, 'Enter a valid username.')));
+    const initialMobile = mobile || (req.body?.mobile === undefined ? '' :
       (/^[6-9]\d{9}$/.test(String(req.body.mobile).replace(/\D/g, '')) ?
-        String(req.body.mobile).replace(/\D/g, '') : fail(422, 'Enter a valid mobile number.'));
-    run('UPDATE students SET name=?, email=?, username=?, mobile=?, exam_preference=? WHERE uid=?',
-      name, email, username, mobile, examPreference, req.user.uid);
-    res.json({name, email, username, mobile, examPreference, examPreferences: selectedExams});
+        String(req.body.mobile).replace(/\D/g, '') : fail(422, 'Enter a valid mobile number.')));
+    run(`UPDATE users SET name=?, first_name=?, last_name=?, email=?, username=?, mobile=?, exam_preference=? WHERE uid=?`,
+      name, firstName, lastName, initialEmail, initialUsername, initialMobile, examPreference, req.user.uid);
+    res.json({name, firstName, lastName, email: initialEmail, username: initialUsername,
+      mobile: initialMobile, examPreference, examPreferences: selectedExams});
   });
   api.get('/my-courses', (req, res) => res.json(all(`SELECT c.id, c.title, c.description, c.price,
     c.downloads_enabled AS downloadsEnabled, c.is_visible AS isVisible FROM courses c
@@ -365,7 +407,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       AND o.payment_status='approved' AND o.payment IS NOT NULL AND TRIM(o.payment)!='') ORDER BY c.rowid DESC`,
   req.user.uid).map(item => ({...item, isVisible: Boolean(item.isVisible)}))));
   api.post('/me/disable', (req, res) => {
-    run("UPDATE students SET disabled=1, device_id='', device_seen_at='', device_name='' WHERE uid=?", req.user.uid);
+    run("UPDATE users SET disabled=1, device_id='', device_seen_at='', device_name='' WHERE uid=?", req.user.uid);
     res.sendStatus(204);
   });
   api.get('/referral', async (req, res) => {
@@ -458,7 +500,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       books: all('SELECT id, title, pages, subject, chapter, folder_id AS folderId FROM books WHERE course=? ORDER BY subject, chapter, rowid', id),
       videos: all('SELECT id, title, subject, chapter, type, size, folder_id AS folderId FROM chapter_videos WHERE course=? ORDER BY subject, chapter, rowid', id),
       messages: all(`SELECT COALESCE(NULLIF(s.name, ''), 'Student') AS name, m.text
-        FROM messages m JOIN students s USING (uid) WHERE m.course=? ORDER BY m.id DESC LIMIT 100`, id).reverse(),
+        FROM messages m JOIN users s USING (uid) WHERE m.course=? ORDER BY m.id DESC LIMIT 100`, id).reverse(),
     });
   });
   api.post('/courses/:id/messages', (req, res) => {
@@ -488,7 +530,11 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       payment_note AS note, review_note AS reviewNote, submitted_at AS submittedAt FROM orders
       WHERE uid=? AND course=?`, req.user.uid, id);
     const credits = one('SELECT credits FROM referrals WHERE uid=?', req.user.uid)?.credits || 0;
-    res.json({ amount: price, credits, onlinePayment: Boolean(razorpay), order });
+    const now = Date.now();
+    const couponAvailable = coupons.list().some(coupon =>
+      coupon.enabled && now >= Date.parse(coupon.startsAt) && now < Date.parse(coupon.endsAt) &&
+      coupon.usedCount < coupon.maxUsers && !coupons.used(coupon.code, req.user.uid));
+    res.json({ amount: price, credits, onlinePayment: Boolean(razorpay), couponAvailable, order });
   });
   api.post('/courses/:id/checkout', paymentLimit, (req, res) => {
     const course = courseForSale(req.params.id);
@@ -583,6 +629,9 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (pending.status === 'paid') {
       if (pending.payment_id !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
       return res.json({ success: true, status: 'approved' });
+    }
+    if (pending.coupon_code) {
+      couponDiscount(coupons.get(pending.coupon_code), coupons.used(pending.coupon_code, uid), pending.original_amount);
     }
     transaction(() => {
       const now = new Date().toISOString();
@@ -929,7 +978,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       attempt.wrong = questions.filter((question, index) => Number.isInteger(answers[index]) && answers[index] !== question.answer).length;
       attempt.unanswered = questions.length - attempt.correct - attempt.wrong;
     }
-    const student = one('SELECT name, phone FROM students WHERE uid=?', req.user.uid);
+    const student = one('SELECT name, phone, mobile FROM users WHERE uid=?', req.user.uid);
     const selectedTest = test(attempt.test);
     const rank = rankFirstAttempts(all(`SELECT id, uid, score, elapsed_seconds AS elapsedSeconds,
       created_at AS createdAt, rowid AS sequence FROM attempts WHERE test=?`, attempt.test)
@@ -945,7 +994,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const order = one(`SELECT * FROM orders WHERE uid=? AND course=? AND payment_status='approved' AND payment IS NOT NULL AND TRIM(payment)!=''`, req.user.uid, req.params.id);
     if (!order) fail(404, 'Approved purchase receipt not found.');
     const selectedCourse = course(req.params.id);
-    const student = one('SELECT name, phone FROM students WHERE uid=?', req.user.uid);
+    const student = one('SELECT name, phone FROM users WHERE uid=?', req.user.uid);
     const pdf = await buildReceiptPdf({student, order, course: selectedCourse});
     await sendPdfDownload(req, res, pdf, `${selectedCourse.title}-receipt.pdf`,
       {pageCount, renderPage: renderUnmarkedPage, processDocument});
@@ -978,7 +1027,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     }
     const attempts = all(`SELECT a.id, a.uid, a.score, a.max_marks AS maxMarks, a.elapsed_seconds AS elapsedSeconds,
       a.created_at AS createdAt, a.rowid AS sequence, COALESCE(NULLIF(s.name, ''), 'Student') AS name
-      FROM attempts a JOIN students s ON s.uid=a.uid WHERE a.test=? AND a.created_at<=?`, row.id, row.expires_at);
+      FROM attempts a JOIN users s ON s.uid=a.uid WHERE a.test=? AND a.created_at<=?`, row.id, row.expires_at);
     const rows = rankFirstAttempts(attempts).map(entry => {
       return {
         rank: entry.rank, name: entry.uid === req.user.uid ? entry.name : `${entry.name.slice(0, 1)}.` || 'Student',
@@ -1110,38 +1159,38 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     return { title: text(body?.title, 'Session title', 120), day, startsAt, duration, description: description.trim() };
   }
   const mySchedule = (req, id) => {
-    const row = one('SELECT id FROM student_schedules WHERE id=? AND uid=?', id, req.user.uid);
+    const row = one('SELECT id FROM user_schedules WHERE id=? AND uid=?', id, req.user.uid);
     if (!row) fail(404, 'Timetable session not found.');
     return row;
   };
   api.get('/timetable/mine', (req, res) => {
     const rows = all(`SELECT id, title, day, starts_at AS startsAt, duration, description, created_at AS createdAt,
-      updated_at AS updatedAt FROM student_schedules WHERE uid=?`, req.user.uid);
+      updated_at AS updatedAt FROM user_schedules WHERE uid=?`, req.user.uid);
     rows.sort((a, b) => weekDays.indexOf(a.day) - weekDays.indexOf(b.day) || a.startsAt.localeCompare(b.startsAt));
     res.json(rows);
   });
   api.post('/timetable/mine', (req, res) => {
     const entry = scheduleInput(req.body);
-    if (one('SELECT COUNT(*) AS total FROM student_schedules WHERE uid=?', req.user.uid).total >= 100) {
+    if (one('SELECT COUNT(*) AS total FROM user_schedules WHERE uid=?', req.user.uid).total >= 100) {
       fail(422, 'Your timetable can hold at most 100 sessions. Delete an old session first.');
     }
     const id = randomUUID();
     const now = new Date().toISOString();
-    run('INSERT INTO student_schedules VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id, req.user.uid, entry.title, entry.day,
+    run('INSERT INTO user_schedules VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id, req.user.uid, entry.title, entry.day,
       entry.startsAt, entry.duration, entry.description, now, now);
     res.status(201).json({ id });
   });
   api.put('/timetable/mine/:id', (req, res) => {
     const { id } = mySchedule(req, req.params.id);
     const entry = scheduleInput(req.body);
-    run(`UPDATE student_schedules SET title=?, day=?, starts_at=?, duration=?, description=?, updated_at=?
+    run(`UPDATE user_schedules SET title=?, day=?, starts_at=?, duration=?, description=?, updated_at=?
       WHERE id=? AND uid=?`, entry.title, entry.day, entry.startsAt, entry.duration, entry.description,
     new Date().toISOString(), id, req.user.uid);
     res.sendStatus(204);
   });
   api.delete('/timetable/mine/:id', (req, res) => {
     const { id } = mySchedule(req, req.params.id);
-    run('DELETE FROM student_schedules WHERE id=? AND uid=?', id, req.user.uid);
+    run('DELETE FROM user_schedules WHERE id=? AND uid=?', id, req.user.uid);
     res.sendStatus(204);
   });
 
@@ -1240,7 +1289,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   api.get('/admin/analytics', (_req, res) => {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     res.json({
-      students: one("SELECT COUNT(*) AS count FROM students WHERE uid NOT LIKE 'deleted-%'").count,
+      users: one("SELECT COUNT(*) AS count FROM users WHERE uid NOT LIKE 'deleted-%'").count,
       courses: one('SELECT COUNT(*) AS count FROM courses WHERE id NOT IN (?, ?) AND archived=0', CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID).count,
       purchases: one("SELECT COUNT(*) AS count FROM orders WHERE payment_status='approved' AND payment IS NOT NULL AND TRIM(payment)!=''").count +
         one("SELECT COUNT(*) AS count FROM ebook_orders WHERE payment<>''").count,
@@ -1249,7 +1298,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       attempts24h: one('SELECT COUNT(*) AS count FROM attempts WHERE created_at>=?', since).count,
       attempts: one('SELECT COUNT(*) AS count FROM attempts').count,
       liveTests: all(`SELECT t.id, t.title, t.starts_at AS startsAt, t.expires_at AS expiresAt,
-        COUNT(DISTINCT a.uid) AS students, COUNT(a.id) AS attempts, COALESCE(ROUND(AVG(a.score * 100.0 / NULLIF(a.max_marks,0)),1),0) AS average
+        COUNT(DISTINCT a.uid) AS users, COUNT(a.id) AS attempts, COALESCE(ROUND(AVG(a.score * 100.0 / NULLIF(a.max_marks,0)),1),0) AS average
         FROM tests t LEFT JOIN attempts a ON a.test=t.id WHERE t.live=1
         GROUP BY t.id ORDER BY t.starts_at DESC LIMIT 100`),
     });
@@ -1260,7 +1309,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const orders = all(`SELECT o.id, o.uid, o.course, o.amount, o.payment, o.payment_status AS paymentStatus,
       o.transaction_ref AS transactionRef, o.submitted_at AS submittedAt, o.reviewed_at AS reviewedAt,
       s.name, s.email, s.phone
-      FROM orders o LEFT JOIN students s ON s.uid=o.uid WHERE o.course=?`, selected.id);
+      FROM orders o LEFT JOIN users s ON s.uid=o.uid WHERE o.course=?`, selected.id);
     res.json(courseAnalytics(selected, orders, req.query));
   });
   api.get('/admin/tests/:id/results', (req, res) => {
@@ -1270,7 +1319,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
         durationMinutes: row.duration_minutes, attemptsLimit: row.attempts_limit},
       results: all(`SELECT a.id, a.uid, s.name, s.phone, a.score, a.total, a.max_marks AS maxMarks,
         a.elapsed_seconds AS elapsedSeconds, a.section_scores AS sectionScores, a.created_at AS createdAt
-        FROM attempts a JOIN students s ON s.uid=a.uid WHERE a.test=? ORDER BY a.created_at DESC`, row.id)
+        FROM attempts a JOIN users s ON s.uid=a.uid WHERE a.test=? ORDER BY a.created_at DESC`, row.id)
         .map(result => ({...result, sectionScores: JSON.parse(result.sectionScores || '[]')})),
     });
   });
@@ -1278,7 +1327,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const row = test(req.params.id);
     const results = all(`SELECT a.id, a.uid, a.score, a.max_marks AS maxMarks, a.created_at AS createdAt,
       a.elapsed_seconds AS elapsedSeconds, a.rowid AS sequence,
-      s.name, s.phone FROM attempts a JOIN students s ON s.uid=a.uid WHERE a.test=? ORDER BY a.created_at DESC`, row.id);
+      s.name, s.phone FROM attempts a JOIN users s ON s.uid=a.uid WHERE a.test=? ORDER BY a.created_at DESC`, row.id);
     const finalRows = rankFirstAttempts(results.filter(result =>
       !row.live || Date.parse(result.createdAt) <= Date.parse(row.expires_at)));
     const pdf = await processDocument(() => buildStudentResultsPdf(row, finalRows));
@@ -1289,7 +1338,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const order = one(`SELECT o.*, c.title AS courseTitle FROM orders o JOIN courses c ON c.id=o.course WHERE o.id=?`, req.params.id);
     if (!order) fail(404, 'Payment request not found.');
     if (!order.payment || order.payment_status !== 'approved') fail(403, 'Receipt is available only for approved payments.');
-    const student = one('SELECT name, phone FROM students WHERE uid=?', order.uid);
+    const student = one('SELECT name, phone, mobile FROM users WHERE uid=?', order.uid);
     const pdf = await buildReceiptPdf({student, order, course: {title: order.courseTitle}});
     await sendPdfDownload(req, res, pdf, `${order.courseTitle}-receipt.pdf`,
       {pageCount, renderPage: renderUnmarkedPage, processDocument});
@@ -1311,14 +1360,14 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       text(req.body?.description, 'Description', 1000), videoId, selectedCourse, new Date().toISOString());
     res.status(201).json({ id, videoId });
   });
-  api.get('/admin/students', (_req, res) => res.json(all(`SELECT uid, phone, name, disabled, device_id AS deviceId,
-    device_seen_at AS seenAt, device_name AS name2 FROM students WHERE uid NOT LIKE 'deleted-%' ORDER BY name, phone LIMIT 500`)
+  api.get('/admin/users', (_req, res) => res.json(all(`SELECT uid, phone, name, disabled, device_id AS deviceId,
+    device_seen_at AS seenAt, device_name AS name2 FROM users WHERE uid NOT LIKE 'deleted-%' ORDER BY name, phone LIMIT 500`)
     .map(({ deviceId, seenAt, name2, ...student }) => ({ ...student, device: activeDevice({ deviceId, seenAt, name: name2 }) }))));
-  api.post('/admin/students/:uid/status', (req, res) => {
+  api.post('/admin/users/:uid/status', (req, res) => {
     const disabled = req.body?.disabled;
     if (typeof disabled !== 'boolean') fail(422, 'Choose a valid account status.');
-    run('UPDATE students SET disabled=? WHERE uid=?', disabled ? 1 : 0, req.params.uid);
-    if (!one('SELECT 1 FROM students WHERE uid=?', req.params.uid)) fail(404, 'Student not found.');
+    run('UPDATE users SET disabled=? WHERE uid=?', disabled ? 1 : 0, req.params.uid);
+    if (!one('SELECT 1 FROM users WHERE uid=?', req.params.uid)) fail(404, 'Student not found.');
     res.sendStatus(204);
   });
   api.put('/admin/social', (req, res) => {
@@ -1353,7 +1402,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     res.status(201).json({ id });
   });
   api.get('/admin/physical-orders', (_req, res) => res.json(all(`SELECT o.*, COALESCE(NULLIF(s.name, ''), 'Student') AS name,
-    s.phone AS accountPhone, b.title AS bookTitle FROM physical_orders o JOIN students s ON s.uid=o.uid
+    s.phone AS accountPhone, b.title AS bookTitle FROM physical_orders o JOIN users s ON s.uid=o.uid
     JOIN physical_books b ON b.id=o.book ORDER BY CASE WHEN o.status='pending' THEN 0 ELSE 1 END, o.created_at DESC LIMIT 200`)));
   api.post('/admin/physical-orders/:id/status', (req, res) => {
     const order = one('SELECT * FROM physical_orders WHERE id=?', req.params.id);
@@ -1637,12 +1686,12 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       CASE WHEN o.transaction_ref='' AND o.payment_status='pending' THEN COALESCE(o.payment, '') ELSE o.transaction_ref END AS reference, o.payment_note AS note,
       o.payment_status AS status, o.submitted_at AS submittedAt, o.review_note AS reviewNote,
       COALESCE(NULLIF(s.name, ''), 'Student') AS name, s.phone, c.title AS course, 'course' AS type
-      FROM orders o JOIN students s ON s.uid=o.uid JOIN courses c ON c.id=o.course
+      FROM orders o JOIN users s ON s.uid=o.uid JOIN courses c ON c.id=o.course
       ORDER BY CASE WHEN o.payment_status='pending' THEN 0 ELSE 1 END, o.submitted_at DESC LIMIT 200`);
     const ebooks = all(`SELECT o.id, o.amount, o.transaction_ref AS reference, o.payment_note AS note,
       o.payment_status AS status, o.submitted_at AS submittedAt, o.review_note AS reviewNote,
       COALESCE(NULLIF(s.name, ''), 'Student') AS name, s.phone, b.title AS course, 'ebook' AS type
-      FROM ebook_orders o JOIN students s ON s.uid=o.uid JOIN ebooks b ON b.id=o.ebook
+      FROM ebook_orders o JOIN users s ON s.uid=o.uid JOIN ebooks b ON b.id=o.ebook
       ORDER BY CASE WHEN o.payment_status='pending' THEN 0 ELSE 1 END, o.submitted_at DESC LIMIT 200`);
     res.json([...courses, ...ebooks].sort((a, b) =>
       Number(a.status !== 'pending') - Number(b.status !== 'pending') ||
@@ -1874,7 +1923,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     res.json({ deleted: !result?.archived, archived: Boolean(result?.archived) });
   });
   api.get('/admin/support', (_req, res) => res.json(all(`SELECT s.phone, t.text FROM tickets t
-    JOIN students s USING (uid) ORDER BY t.id DESC LIMIT 100`)));
+    JOIN users s USING (uid) ORDER BY t.id DESC LIMIT 100`)));
   api.use((_req, res) => res.status(404).json({ error: 'API route not found.' }));
   try {
     const assetLinks = JSON.parse(readFileSync(new URL('../public/.well-known/assetlinks.json', import.meta.url), 'utf8'));

@@ -41,7 +41,7 @@ export function registerDeviceSession(api, store) {
 }
 
 export function registerDeviceAdmin(api, store) {
-  api.delete('/admin/students/:uid/device', async (req, res) => {
+  api.delete('/admin/users/:uid/device', async (req, res) => {
     await store.reset(req.params.uid);
     res.sendStatus(204);
   });
@@ -56,24 +56,24 @@ export const activeDevice = ({deviceId, seenAt, name}, now = Date.now()) => {
 export function sqliteDeviceStore(db) {
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   return {
-    read: uid => one('SELECT device_id AS deviceId, device_seen_at AS seenAt FROM students WHERE uid=?', uid),
+    read: uid => one('SELECT device_id AS deviceId, device_seen_at AS seenAt FROM users WHERE uid=?', uid),
     claim(uid, deviceId, name, now) {
-      const result = db.prepare(`UPDATE students SET device_id=?, device_seen_at=?, device_name=? WHERE uid=?
+      const result = db.prepare(`UPDATE users SET device_id=?, device_seen_at=?, device_name=? WHERE uid=?
         AND (device_id='' OR device_id=? OR device_seen_at<?)`)
         .run(deviceId, new Date(now).toISOString(), name, uid, deviceId, new Date(now - DEVICE_LEASE_MS).toISOString());
       return result.changes > 0;
     },
     release(uid, deviceId) {
-      if (deviceId) db.prepare("UPDATE students SET device_id='', device_seen_at='', device_name='' WHERE uid=? AND device_id=?").run(uid, deviceId);
+      if (deviceId) db.prepare("UPDATE users SET device_id='', device_seen_at='', device_name='' WHERE uid=? AND device_id=?").run(uid, deviceId);
     },
     reset(uid) {
-      db.prepare("UPDATE students SET device_id='', device_seen_at='', device_name='' WHERE uid=?").run(uid);
+      db.prepare("UPDATE users SET device_id='', device_seen_at='', device_name='' WHERE uid=?").run(uid);
     },
   };
 }
 
 export function firebaseDeviceStore({db, value}) {
-  const ref = uid => db.collection('students').doc(uid);
+  const ref = uid => db.collection('users').doc(uid);
   const cleared = {deviceId: '', deviceSeenAt: '', deviceName: ''};
   return {
     async claim(uid, deviceId, name, now) {
