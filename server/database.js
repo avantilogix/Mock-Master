@@ -1,5 +1,41 @@
 import { DatabaseSync } from 'node:sqlite';
 
+// Databases created before accounts moved to `users` still point their foreign keys at a `students` table that no
+// longer exists, which makes every write to `users` fail (for example deleting an account). Repoint them in place.
+function repairLegacyStudentReferences(db) {
+  const stale = db.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND sql LIKE '%REFERENCES students%'").all();
+  if (stale.length) {
+    db.exec('PRAGMA foreign_keys=OFF');
+    try {
+      db.exec('BEGIN');
+      for (const {name, sql} of stale) {
+        const indexes = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL").all(name);
+        const fixed = sql.replaceAll('REFERENCES students', 'REFERENCES users').replace(/^CREATE TABLE\s+\S+/i, `CREATE TABLE "${name}__new"`);
+        db.exec(fixed);
+        db.exec(`INSERT INTO "${name}__new" SELECT * FROM "${name}"`);
+        db.exec(`DROP TABLE "${name}"`);
+        db.exec(`ALTER TABLE "${name}__new" RENAME TO "${name}"`);
+        for (const index of indexes) db.exec(index.sql);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    } finally {
+      db.exec('PRAGMA foreign_keys=ON');
+    }
+  }
+  const hasLegacySchedules = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='student_schedules'").get();
+  if (hasLegacySchedules) {
+    const existing = new Set(db.prepare('PRAGMA table_info(student_schedules)').all().map(column => column.name));
+    const value = (column, fallback) => existing.has(column) ? column : fallback;
+    db.exec(`INSERT OR IGNORE INTO user_schedules (id, uid, title, day, starts_at, duration, description, created_at, updated_at)
+      SELECT id, uid, title, day, starts_at, duration, ${value('description', "''")}, ${value('created_at', "''")},
+        ${value('updated_at', value('created_at', "''"))} FROM student_schedules;
+      DROP TABLE student_schedules;`);
+  }
+}
+
 export function openDatabase(path) {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -128,6 +164,7 @@ export function openDatabase(path) {
       created_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT ''
     ) STRICT;
   `);
+  repairLegacyStudentReferences(db);
   if (db.prepare('PRAGMA table_info(course_folders)').all().find(column => column.name === 'course').notnull) {
     db.exec('BEGIN IMMEDIATE');
     try {

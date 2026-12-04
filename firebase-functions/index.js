@@ -347,13 +347,17 @@ function createApp() {
     const userRef = db.collection('users').doc(user.uid);
     let student = value(await userRef.get());
     // Contact details come only from the users record; sign-in tokens never supply them.
-    const contact = {
-      ...(user.username ? {username: user.username} : {}),
-      ...(student && canonicalMobile(student) && (student.mobile !== canonicalMobile(student) ||
-        student.phone !== canonicalPhone(student)) ? {mobile: canonicalMobile(student), phone: canonicalPhone(student)} : {}),
-    };
-    if (Object.keys(contact).length) await userRef.set(contact, {merge: true});
-    student = value(await userRef.get());
+    const contact = {};
+    if (user.username && student?.username !== user.username) contact.username = user.username;
+    if (student && canonicalMobile(student) && (student.mobile !== canonicalMobile(student) ||
+        student.phone !== canonicalPhone(student))) {
+      contact.mobile = canonicalMobile(student);
+      contact.phone = canonicalPhone(student);
+    }
+    if (Object.keys(contact).length) {
+      await userRef.set(contact, {merge: true});
+      student = {...(student || {id: user.uid}), ...contact};
+    }
     // Disabled accounts may still delete themselves.
     if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) {
       return res.status(403).json({
@@ -2251,7 +2255,8 @@ const appInstance = createApp();
 let superAdminBootstrap;
 export const api = onRequest({
   region: 'asia-south1',
-  memory: '1GiB',
+  memory: '2GiB',
+  cpu: 2,
   timeoutSeconds: 300,
   secrets: [razorpayKeySecret],
 }, async (req, res) => {

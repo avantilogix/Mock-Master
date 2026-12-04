@@ -55,22 +55,36 @@ export async function saveContent(ctx, item, onProgress = () => {}) {
   const metadata = {...item, uid, key, parts};
   await operation('items', 'readwrite', store => store.add({...metadata, incomplete: true}));
   try {
-    for (let page = 1; page <= parts; page++) {
-      onProgress(page, parts);
-      let blob;
-      if (item.pagePath) {
-        blob = await api(`${item.pagePath}/${page}`, {ctx, auth: true, image: true});
-      } else if (item.downloadPath) {
-        blob = await api(item.downloadPath, {ctx, auth: true, blob: true});
-      } else {
-        const {url} = await api(item.videoLink, {ctx, auth: true});
-        const response = await fetch(url, {signal: ctx.signal, credentials: 'omit', redirect: 'error'});
-        if (!response.ok) throw new Error(`Video download failed (${response.status}).`);
-        blob = await response.blob();
+    // Page images are fetched a few at a time: faster than one by one, but gentle enough for the server.
+    const workers = item.pagePath ? Math.min(3, parts) : 1;
+    let nextPage = 1;
+    let failure = null;
+    const worker = async () => {
+      while (!failure) {
+        const page = nextPage++;
+        if (page > parts) return;
+        try {
+          onProgress(page, parts);
+          let blob;
+          if (item.pagePath) {
+            blob = await api(`${item.pagePath}/${page}`, {ctx, auth: true, image: true});
+          } else if (item.downloadPath) {
+            blob = await api(item.downloadPath, {ctx, auth: true, blob: true});
+          } else {
+            const {url} = await api(item.videoLink, {ctx, auth: true});
+            const response = await fetch(url, {signal: ctx.signal, credentials: 'omit', redirect: 'error'});
+            if (!response.ok) throw new Error(`Video download failed (${response.status}).`);
+            blob = await response.blob();
+          }
+          if (!ctx.current()) throw new DOMException('Request cancelled', 'AbortError');
+          await operation('files', 'readwrite', store => store.put({key: partKey(key, page), blob}));
+        } catch (error) {
+          failure ||= error;
+        }
       }
-      if (!ctx.current()) throw new DOMException('Request cancelled', 'AbortError');
-      await operation('files', 'readwrite', store => store.put({key: partKey(key, page), blob}));
-    }
+    };
+    await Promise.all(Array.from({length: workers}, worker));
+    if (failure) throw failure;
     await validateAccess(ctx, metadata);
     await operation('items', 'readwrite', store => store.put(metadata));
   } catch (error) {
