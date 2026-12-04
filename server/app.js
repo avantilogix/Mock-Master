@@ -15,7 +15,8 @@ import { isPublicResourceTest } from '../firebase-functions/course-entitlements.
 import { rankFirstAttempts } from '../firebase-functions/attempt-ranking.js';
 import { comingSoonCourses, publishingMedia } from '../firebase-functions/publishing-media.js';
 import {defaultHomeBanners, homeBanners} from '../firebase-functions/home-banners.js';
-import { sendPdfDownload } from '../firebase-functions/protected-pdf.js';
+import { makeProtectedPdf, sendPdfDownload } from '../firebase-functions/protected-pdf.js';
+import {createDocumentQueue, createFileCache} from '../firebase-functions/document-limits.js';
 import { freeMaterialFolders } from '../firebase-functions/workspace-routes.js';
 import { registerVisibilityRoutes, visibilityInput } from '../firebase-functions/visibility.js';
 import {courseAnalytics, emailInput} from '../firebase-functions/course-analytics.js';
@@ -122,6 +123,15 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     next();
   });
   const raw = express.raw({ type: 'application/octet-stream', limit: '12mb', inflate: false });
+  const ebookRaw = [
+    express.raw({type: 'application/octet-stream', limit: '25mb', inflate: false}),
+    (req, _res, next) => {
+      if (Buffer.isBuffer(req.body) && req.body.length > 25 * 1024 * 1024) {
+        fail(413, 'Choose an e-book PDF no larger than 25 MB.');
+      }
+      next();
+    },
+  ];
   const limit = max => rateLimit({
     windowMs: 60_000, limit: max, standardHeaders: 'draft-8', legacyHeaders: false,
     message: { error: 'Too many requests. Wait a minute and try again.' },
@@ -153,12 +163,8 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   const linkSecret = randomBytes(32);
   const videoSignature = (id, uid, expires) => createHmac('sha256', linkSecret).update(`${id}|${uid}|${expires}`).digest('base64url');
   const videoPath = id => resolve(videoDir, id.replace(/[^A-Za-z0-9-]/g, ''));
-  let documentJobs = 0;
-  async function processDocument(operation) {
-    if (documentJobs >= 4) fail(503, 'Document processing is busy. Please retry.');
-    documentJobs++;
-    try { return await operation(); } finally { documentJobs--; }
-  }
+  const processDocument = createDocumentQueue();
+  const ebookDownloads = createFileCache();
 
   const login = async (req, res, next) => {
     const [scheme, token, extra] = (req.get('Authorization') || '').split(' ');
@@ -745,7 +751,16 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (!Number.isInteger(page) || page < 1 || page > book.pages) fail(404, 'Page not found.');
     res.type('png').send(await processDocument(() => renderPage(Buffer.from(book.pdf), page, req.user.phone)));
   });
-  api.get('/ebooks/:id/download', () => fail(403, 'Save this e-book inside the app instead.'));
+  api.get('/ebooks/:id/download', async (req, res) => {
+    const book = ownedEbook(req, req.params.id);
+    const source = Buffer.from(book.pdf);
+    const version = createHash('sha256').update(source).digest('hex');
+    const key = JSON.stringify([book.id, version, req.user.uid, req.user.phone]);
+    const pdf = await ebookDownloads(key, () =>
+      makeProtectedPdf(source, book.pages, req.user.phone, renderPage, true, processDocument));
+    const filename = `${book.title.replace(/[^a-z0-9 ._-]+/gi, '_') || 'E-book'}.pdf`;
+    res.type('pdf').attachment(filename).send(pdf);
+  });
 
   function freeMaterial(id) {
     const item = one('SELECT * FROM free_materials WHERE id=?', id);
@@ -1582,7 +1597,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     `SELECT id, title, description, price, pages, demo_pages AS demoPages, created_at AS createdAt,
       (SELECT COUNT(*) FROM ebook_orders o WHERE o.ebook=ebooks.id) AS orders
       FROM ebooks WHERE archived=0 ORDER BY rowid DESC`)));
-  api.post('/admin/ebooks', raw, async (req, res) => {
+  api.post('/admin/ebooks', ebookRaw, async (req, res) => {
     if (!Buffer.isBuffer(req.body)) fail(400, 'Upload a PDF.');
     const pages = await processDocument(() => pageCount(req.body));
     const id = randomUUID();
@@ -1591,7 +1606,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       priceInput(Number(req.query.price)), pages, req.body, new Date().toISOString());
     res.status(201).json({ id, pages });
   });
-  api.put('/admin/ebooks/:id', raw, async (req, res) => {
+  api.put('/admin/ebooks/:id', ebookRaw, async (req, res) => {
     const book = one('SELECT id, pages FROM ebooks WHERE id=?', req.params.id);
     if (!book) fail(404, 'E-book not found.');
     const input = Buffer.isBuffer(req.body) ? req.query : req.body ?? {};

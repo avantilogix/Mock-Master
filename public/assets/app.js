@@ -93,9 +93,13 @@ function guardExamNavigation(guard) {
     if (examNavigationGuard === guard) examNavigationGuard = null;
   };
 }
-setBackHandler(fallback => {
+function navigateBack(fallback) {
   if (window.__missionPaymentInProgress) {
     notice.textContent = 'Payment is in progress. Cancel or complete Checkout before leaving this page.';
+    return;
+  }
+  if (examNavigationGuard) {
+    examNavigationGuard();
     return;
   }
   const editing = main.querySelector('.admin-editor-view[data-editing]');
@@ -104,7 +108,41 @@ setBackHandler(fallback => {
     return;
   }
   if (location.hash !== fallback) location.hash = fallback;
-});
+}
+setBackHandler(navigateBack);
+
+window.__missionSelectionBack = () => {
+  if (window.__missionPaymentInProgress) {
+    navigateBack(activeHash || '#home');
+    return true;
+  }
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(error => {
+      console.error('Could not exit fullscreen:', error);
+      notice.textContent = 'Use the fullscreen control to return to the page.';
+    });
+    return true;
+  }
+  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (dialog) {
+    if (dialog.dispatchEvent(new Event('cancel', {cancelable: true}))) dialog.close();
+    return true;
+  }
+  if (examNavigationGuard || main.querySelector('.admin-editor-view[data-editing]')) {
+    navigateBack(activeHash || '#home');
+    return true;
+  }
+  alignPageBackWithHeading();
+  if (currentPageBack?.isConnected) {
+    currentPageBack.click();
+    return true;
+  }
+  if (!['home', 'signin'].includes(route().page)) {
+    navigateBack('#home');
+    return true;
+  }
+  return false;
+};
 
 function route(hash = location.hash) {
   const [path, query] = hash.slice(1).split('?', 2);

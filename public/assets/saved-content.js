@@ -57,6 +57,7 @@ export async function saveContent(ctx, item, onProgress = () => {}) {
   try {
     // Page images are fetched a few at a time: faster than one by one, but gentle enough for the server.
     const workers = item.pagePath ? Math.min(3, parts) : 1;
+    let completed = 0;
     let nextPage = 1;
     let failure = null;
     const worker = async () => {
@@ -64,7 +65,6 @@ export async function saveContent(ctx, item, onProgress = () => {}) {
         const page = nextPage++;
         if (page > parts) return;
         try {
-          onProgress(page, parts);
           let blob;
           if (item.pagePath) {
             blob = await api(`${item.pagePath}/${page}`, {ctx, auth: true, image: true});
@@ -78,6 +78,7 @@ export async function saveContent(ctx, item, onProgress = () => {}) {
           }
           if (!ctx.current()) throw new DOMException('Request cancelled', 'AbortError');
           await operation('files', 'readwrite', store => store.put({key: partKey(key, page), blob}));
+          onProgress(++completed, parts);
         } catch (error) {
           failure ||= error;
         }
@@ -104,6 +105,13 @@ export async function openSaved(ctx, type, id) {
   return item;
 }
 
+async function currentEbook(ctx, id) {
+  const books = await api('/ebooks', {ctx});
+  const book = books.find(entry => String(entry.id) === id);
+  if (!book) throw new Error('This e-book is no longer available.');
+  return book;
+}
+
 async function validateAccess(ctx, item) {
   const {type, id} = item;
   if (type === 'course-pdf' || type === 'course-video') {
@@ -115,9 +123,10 @@ async function validateAccess(ctx, item) {
       throw new Error('This item is no longer available or has changed.');
     }
   } else if (type === 'ebook') {
-    const books = await api('/ebooks', {ctx});
-    const book = books.find(entry => String(entry.id) === id);
-    if (!book || book.pages !== item.parts) throw new Error('This e-book is no longer available or has changed.');
+    const book = await currentEbook(ctx, id);
+    if (book.pages !== item.parts) {
+      throw new Error('This e-book has been updated. Download it again to refresh your saved copy.');
+    }
     await api(`/ebooks/${encodeURIComponent(id)}/pages/1`, {ctx, auth: true, image: true});
   } else if (type === 'affairs-pdf' || type === 'affairs-video') {
     const resource = await api(`/resources/${encodeURIComponent(id)}`, {ctx, auth: true});
@@ -191,35 +200,42 @@ async function exportToDevice(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-async function exportSavedToDevice(ctx, item, saved) {
+async function exportSavedToDevice(ctx, item, saved, onProgress) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const parts = saved?.parts || 1;
+  onProgress?.(parts, parts, 'export');
   const blob = item.deviceDownloadPath ?
-    await api(item.deviceDownloadPath, {ctx, auth: true, blob: true}) :
+    await api(item.deviceDownloadPath, {ctx, auth: true, blob: true, directDownload: item.type === 'ebook'}) :
     saved && await savedPart(saved, 1);
   if (blob instanceof Blob) await exportToDevice(blob, item.title);
 }
 
 export async function saveDownload(ctx, item, onProgress) {
   if (!ctx.user?.uid) throw new Error('Sign in before saving content.');
+  if (item.type === 'ebook') {
+    const book = await currentEbook(ctx, item.id);
+    item = {...item, pages: book.pages, title: book.title || item.title};
+  }
   const existing = (await savedItems(ctx.user.uid)).find(saved => saved.type === item.type && saved.id === item.id);
   if (existing) {
     if (existing.incomplete) throw new Error('This download is incomplete. Remove it from Downloads and try again.');
-    if (item.updatedAt && item.updatedAt !== existing.updatedAt) {
+    if ((item.updatedAt && item.updatedAt !== existing.updatedAt) ||
+        (item.type === 'ebook' && item.pages !== existing.parts)) {
       await validateAccess(ctx, {...item, parts: item.pages || 1});
       await removeSaved(ctx.user.uid, existing.type, existing.id);
       await saveContent(ctx, item, onProgress);
       const saved = (await savedItems(ctx.user.uid)).find(entry => entry.type === item.type && entry.id === item.id);
-      await exportSavedToDevice(ctx, item, saved);
+      await exportSavedToDevice(ctx, item, saved, onProgress);
       return true;
     }
     await validateAccess(ctx, existing);
     for (let page = 1; page <= existing.parts; page++) await savedPart(existing, page);
-    await exportSavedToDevice(ctx, item, existing);
+    await exportSavedToDevice(ctx, item, existing, onProgress);
     return false;
   }
   await saveContent(ctx, item, onProgress);
   const saved = (await savedItems(ctx.user.uid)).find(entry => entry.type === item.type && entry.id === item.id);
-  await exportSavedToDevice(ctx, item, saved);
+  await exportSavedToDevice(ctx, item, saved, onProgress);
   return true;
 }
 
@@ -237,8 +253,9 @@ export function saveControl(ctx, item) {
   const control = iconAction(button('', 'secondary icon-button'), 'download', 'Save to Downloads');
   const feedback = status();
   control.addEventListener('click', () => run(control, feedback, async () => {
-    const saved = await saveDownload(ctx, item, (page, total) => say(feedback,
-      item.pages ? `Saving page ${page} of ${total}…` : 'Saving video…'));
+    const saved = await saveDownload(ctx, item, (page, total, stage) => say(feedback,
+      stage === 'export' ? 'Preparing the file for your device…' :
+        item.pages ? `Saved ${page} of ${total} pages…` : 'Saving video…'));
     say(feedback, downloadMessage(saved));
   }, 'Saving to this device…'));
   return el('div', {class: 'saved-content-action download-icon-action'}, control, feedback);

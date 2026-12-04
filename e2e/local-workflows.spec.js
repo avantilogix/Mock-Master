@@ -1,9 +1,104 @@
 import { test, expect } from '@playwright/test';
 import {createRequire} from 'node:module';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {signIn, submitExam} from './helpers.js';
 import {installFakeRazorpayCheckout, legacyOrder, payCourse} from './orders.js';
 
 const sharp = createRequire(import.meta.url)('sharp');
+
+test('e-book saving shows completed-page progress and uses the direct authenticated export endpoint', async ({page}) => {
+  const downloadBase = 'https://asia-south1-mission-selection-ba819.cloudfunctions.net/api/api';
+  const png = await sharp({create: {width: 32, height: 32, channels: 3, background: '#ffffff'}}).png().toBuffer();
+  await page.route('**/api/config', route => route.fulfill({json: {dummyLogin: true, ebookDownloadBase: downloadBase}}));
+  await page.route('**/api/ebooks', route => route.fulfill({json: [{id: 'progress-book', title: 'Book', pages: 1}]}));
+  await page.route('**/api/ebooks/progress-book/pages/1', route => route.fulfill({contentType: 'image/png', body: png}));
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let exports = 0;
+  await page.route(`${downloadBase}/ebooks/progress-book/download`, async route => {
+    const cors = {'Access-Control-Allow-Origin': 'http://127.0.0.1:3011',
+      'Access-Control-Allow-Headers': 'authorization,x-device-id', 'Access-Control-Allow-Methods': 'GET'};
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({status: 204, headers: cors});
+      return;
+    }
+    expect(route.request().headers().authorization).toBe('Bearer diagnostic-test-token');
+    expect(route.request().headers()['x-device-id']).toBeTruthy();
+    exports++;
+    await gate;
+    await route.fulfill({headers: cors, contentType: 'application/pdf', body: '%PDF-diagnostic'});
+  });
+  await page.goto('/privacy.html');
+  await page.evaluate(async () => {
+    const {firebaseAuth} = await import('/assets/services.js');
+    await firebaseAuth();
+    const {saveControl} = await import('/assets/saved-content.js?v=merge-resolved-v1');
+    const controller = new AbortController();
+    window.MissionSelectionDownloads = {
+      begin: () => true, append: () => true, finish: () => {}, abort: () => {},
+    };
+    document.body.replaceChildren(saveControl({
+      user: {uid: 'diagnostic', getIdToken: async () => 'diagnostic-test-token'},
+      signal: controller.signal, current: () => true,
+    }, {type: 'ebook', id: 'progress-book', title: 'Book', pages: 1,
+      pagePath: '/ebooks/progress-book/pages', deviceDownloadPath: '/ebooks/progress-book/download'}));
+  });
+  try {
+    await page.getByRole('button', {name: 'Save to Downloads'}).click();
+    await expect(page.getByText('Preparing the file for your device…')).toBeVisible();
+    await expect.poll(() => exports).toBe(1);
+    release();
+    await expect(page.getByText(/Saved in Downloads → Saved on this device/)).toBeVisible();
+  } finally { release(); }
+});
+
+test('PDF reader retains loaded pages when scrolling back and releases them on exit', async ({page}) => {
+  await page.goto('/privacy.html');
+  await page.evaluate(async () => {
+    const {pdfReader} = await import('/assets/ebooks.js?v=pdf-pinch-pan-v1');
+    const main = document.createElement('main');
+    main.style.width = '500px';
+    document.body.replaceChildren(main);
+    const controller = new AbortController();
+    const canvas = document.createElement('canvas');
+    canvas.width = 500;
+    canvas.height = 700;
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const calls = {};
+    const revoked = [];
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.revokeObjectURL = url => { revoked.push(url); revoke(url); };
+    window.readerTest = {controller, calls, revoked};
+    pdfReader(main, {signal: controller.signal, current: () => !controller.signal.aborted}, {
+      title: 'Scrolling book', pages: 12,
+      getPage: async number => {
+        calls[number] = (calls[number] || 0) + 1;
+        return blob;
+      },
+    });
+  });
+  const secondPage = page.locator('.pdf-page-shell[data-page="2"]');
+  await secondPage.scrollIntoViewIfNeeded();
+  await expect(secondPage.locator('img')).toBeVisible();
+  const originalUrl = await secondPage.locator('img').getAttribute('src');
+  const tenthPage = page.locator('.pdf-page-shell[data-page="10"]');
+  await tenthPage.scrollIntoViewIfNeeded();
+  await expect(tenthPage.locator('img')).toBeVisible();
+  await expect(secondPage.locator('img')).toHaveAttribute('src', originalUrl);
+  await secondPage.scrollIntoViewIfNeeded();
+  await expect(secondPage.locator('img')).toBeVisible();
+  expect(await page.evaluate(() => window.readerTest.calls[2])).toBe(1);
+  await expect(secondPage.locator('.pdf-page-placeholder')).toHaveCount(0);
+  const cleanup = await page.evaluate(() => {
+    const state = window.readerTest;
+    const loaded = [...document.querySelectorAll('.book-page')].map(image => image.src);
+    state.controller.abort();
+    return {loaded, released: state.revoked};
+  });
+  expect(cleanup.loaded.length).toBeGreaterThan(0);
+  expect(cleanup.released.sort()).toEqual(cleanup.loaded.sort());
+});
 
 function samplePdf(label = 'Sample resource') {
   const content = `BT /F1 18 Tf 72 720 Td (${label}) Tj ET`;
@@ -710,7 +805,7 @@ test('book reader does not display null when there is no cover gallery', async (
   await expect(page.locator('.book-reader .book-page')).toBeVisible();
 });
 
-test('study material reader returns to its containing chapter', async ({page}) => {
+test('study material reader and native Back return to the containing chapter', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
   await page.route('**/api/courses', route => route.fulfill({json: [
     {id: 'material-course', title: 'Materials course', price: 10000, expired: false},
@@ -741,11 +836,11 @@ test('study material reader returns to its containing chapter', async ({page}) =
   await expect(page.locator('#main .course-folder-back').first()).toBeHidden();
   await page.getByRole('link', {name: 'Open PDF Chapter notes'}).click();
   await expect(page.locator('.site-header').getByRole('heading', {name: 'Chapter notes'})).toBeVisible();
-  await page.locator('.site-header').getByRole('button', {name: 'Back to Study Materials'}).click();
+  expect(await page.evaluate(() => window.__missionSelectionBack())).toBe(true);
   await expect(page.getByRole('link', {name: 'Open PDF Chapter notes'})).toBeVisible();
   await page.getByRole('link', {name: 'Open Video Chapter lesson'}).click();
   await expect(page.locator('.site-header').getByRole('heading', {name: 'Chapter lesson'})).toBeVisible();
-  await page.locator('.site-header').getByRole('button', {name: 'Back to Study Materials'}).click();
+  expect(await page.evaluate(() => window.__missionSelectionBack())).toBe(true);
   await expect(page.getByRole('link', {name: 'Open PDF Chapter notes'})).toBeVisible();
   await page.locator('.site-header').getByRole('button', {name: 'Back'}).click();
   await expect(page.getByRole('button', {name: /Open chapter Chapter 1/})).toBeVisible();
@@ -758,6 +853,89 @@ test('study material reader returns to its containing chapter', async ({page}) =
   await page.getByRole('link', {name: 'Open PDF Chapter notes'}).click();
   await page.locator('.site-header').getByRole('button', {name: 'Back to Course'}).click();
   await expect(page.getByRole('link', {name: 'Open PDF Chapter notes'})).toBeVisible();
+});
+
+test('chapter video streams through private redirects and renews without fetching a whole-file Blob', async ({page}) => {
+  await page.goto('/privacy.html');
+  const bytes = Buffer.from(await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 32;
+    const drawing = canvas.getContext('2d');
+    const stream = canvas.captureStream(10);
+    const recorder = new MediaRecorder(stream, {mimeType: 'video/webm;codecs=vp8'});
+    const chunks = [];
+    recorder.ondataavailable = event => chunks.push(event.data);
+    const stopped = new Promise(resolve => { recorder.onstop = resolve; });
+    recorder.start(100);
+    for (let frame = 0; frame < 12; frame++) {
+      drawing.fillStyle = frame % 2 ? 'white' : 'black';
+      drawing.fillRect(0, 0, 32, 32);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    recorder.stop();
+    await stopped;
+    stream.getTracks().forEach(track => track.stop());
+    return [...new Uint8Array(await new Blob(chunks).arrayBuffer())];
+  }));
+  let links = 0;
+  const ranges = [];
+  const storage = createServer((request, response) => {
+    const range = request.headers.range;
+    ranges.push(range);
+    const match = /^bytes=(\d+)-(\d*)$/.exec(range || '');
+    const start = match ? Number(match[1]) : 0;
+    const end = match?.[2] ? Math.min(Number(match[2]), bytes.length - 1) : bytes.length - 1;
+    response.writeHead(match ? 206 : 200, {'Content-Type': 'video/webm', 'Accept-Ranges': 'bytes',
+      'Content-Length': end - start + 1,
+      ...(match ? {'Content-Range': `bytes ${start}-${end}/${bytes.length}`} : {})});
+    response.end(bytes.subarray(start, end + 1));
+  }).listen(0, '127.0.0.1');
+  await once(storage, 'listening');
+  page.once('close', () => storage.close());
+  const storageUrl = `http://127.0.0.1:${storage.address().port}/private-lesson.webm`;
+  await page.route('**/api/courses/stream-course', route => route.fulfill({json: {
+    videos: [{id: 'stream-video', title: 'Private lesson', subject: 'Maths', chapter: 'One',
+      size: 300 * 1024 * 1024}],
+  }}));
+  await page.route('**/api/videos/stream-video/link', route => route.fulfill({
+    json: {url: `/api/videos/stream-video/file?ticket=${++links}`},
+  }));
+  await page.route('**/api/videos/stream-video/file?*', route => route.fulfill({
+    status: 307, headers: {Location: storageUrl, 'Cache-Control': 'private, no-store'},
+  }));
+  await page.evaluate(async () => {
+    const {showVideo} = await import('/assets/study.js');
+    window.videoController = new AbortController();
+    const fetch = window.fetch;
+    window.wholeVideoFetches = 0;
+    window.fetch = (...args) => {
+      if (/\/file\?|private-lesson\.webm/.test(String(args[0]))) window.wholeVideoFetches++;
+      return fetch(...args);
+    };
+    const main = document.createElement('main');
+    document.body.replaceChildren(main);
+    showVideo(main, {
+      user: {uid: 'stream-buyer', getIdToken: async () => 'test-token'},
+      signal: window.videoController.signal,
+      current: () => !window.videoController.signal.aborted,
+    }, 'stream-course', 'stream-video', new URLSearchParams());
+  });
+  const player = page.locator('video.chapter-video');
+  await expect.poll(() => player.evaluate(video => video.readyState)).toBeGreaterThanOrEqual(1);
+  expect(ranges.some(range => range?.startsWith('bytes='))).toBe(true);
+  await player.evaluate(video => { video.currentTime = 0.2; });
+  await expect.poll(() => player.evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(0.19);
+  await player.evaluate(video => video.dispatchEvent(new Event('error')));
+  await expect.poll(() => links).toBe(2);
+  await expect.poll(() => player.evaluate(video => video.readyState)).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => player.evaluate(video => video.currentTime)).toBeGreaterThanOrEqual(0.19);
+  await player.evaluate(video => video.dispatchEvent(new Event('error')));
+  await page.getByRole('button', {name: 'Retry video'}).click();
+  await expect.poll(() => links).toBe(3);
+  await expect.poll(() => player.evaluate(video => video.readyState)).toBeGreaterThanOrEqual(1);
+  expect(await page.evaluate(() => window.wholeVideoFetches)).toBe(0);
+  await page.evaluate(() => window.videoController.abort());
+  await expect(player).not.toHaveAttribute('src');
 });
 
 test('home course slider and device-local recent interest respect course availability and ownership', async ({page}) => {
@@ -1186,9 +1364,14 @@ test('mobile header back preserves the exam submission confirmation', async ({pa
   try {
     await signIn(page);
     await page.goto('/#free-tests');
-    await page.locator('article').filter({hasText: 'Mobile exit'}).getByRole('link', {name: 'Start Test'}).click();
+    await page.locator(`a[href="#test/free-tests/${id}"]`).click();
     await page.locator('.exam-option').nth(1).click();
     const confirmation = page.getByRole('dialog', {name: 'Submit before leaving?'});
+    expect(await page.evaluate(() => window.__missionSelectionBack())).toBe(true);
+    await expect(confirmation).toBeVisible();
+    expect(await page.evaluate(() => window.__missionSelectionBack())).toBe(true);
+    await expect(confirmation).not.toBeVisible();
+    await expect(page.getByRole('button', {name: 'Submit Exam'})).toBeVisible();
     await page.locator('.site-header').getByRole('button', {name: 'Back to Free Test Series'}).click();
     await confirmation.getByRole('button', {name: 'Keep working'}).click();
     await expect(page.getByRole('button', {name: 'Submit Exam'})).toBeVisible();
@@ -1581,9 +1764,17 @@ test('mobile page and admin back buttons return to the correct level', async ({p
   await page.goto('/#home');
   await page.getByRole('link', {name: /Free Test Series/}).click();
   await expect(page.locator('.site-header').getByRole('heading', {name: 'Free test series'})).toBeVisible();
-  await page.locator('.site-header').getByRole('button', {name: 'Back'}).click();
+  expect(await page.evaluate(() => {
+    window.__missionPaymentInProgress = true;
+    return window.__missionSelectionBack();
+  })).toBe(true);
+  await expect(page).toHaveURL(/#free-tests$/);
+  await expect(page.locator('#notice')).toContainText('Payment is in progress');
+  await page.evaluate(() => { window.__missionPaymentInProgress = false; });
+  expect(await page.evaluate(() => window.__missionSelectionBack())).toBe(true);
   await expect(page).toHaveURL(/#home$/);
   await expect(page.locator('.site-header .brand')).toBeVisible();
+  expect(await page.evaluate(() => window.__missionSelectionBack())).toBe(false);
   await page.goto('/#admin');
   const area = page.getByRole('button', {name: /Free Study Material/});
   await expect(page.locator('.admin-analytics')).toBeVisible();
@@ -1624,7 +1815,7 @@ test('mobile page and admin back buttons return to the correct level', async ({p
   await page.getByRole('button', {name: 'Filter Free Study Material'}).click();
   await page.getByRole('button', {name: 'Add Free Study Material'}).click();
   await expect(page.getByRole('button', {name: 'Publish Material'})).toBeVisible();
-  await page.locator('.site-header').getByRole('button', {name: 'All Areas'}).click();
+  expect(await page.evaluate(() => window.__missionSelectionBack())).toBe(true);
   await expect(page.getByRole('button', {name: 'Publish Material'})).toBeHidden();
   await expect(page.getByRole('button', {name: 'Add Free Study Material'})).toBeVisible();
   await page.locator('.site-header').getByRole('button', {name: 'All Areas'}).click();

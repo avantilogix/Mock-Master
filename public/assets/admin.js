@@ -219,8 +219,11 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
   const ebookTitle = el('input', {required: '', maxlength: '120'});
   const ebookDescription = el('textarea', {rows: '3', required: '', maxlength: '2000'});
   const ebookPrice = rupeeInput();
-  const ebookPdf = rule(el('input', {type: 'file', accept: pdfAccept, required: ''}), (_, control) =>
-    /\.pdf$/i.test(control.files[0]?.name || '') ? '' : 'Choose a PDF e-book.');
+  const ebookPdf = rule(el('input', {type: 'file', accept: pdfAccept, required: ''}), (_, control) => {
+    const file = control.files[0];
+    return !/\.pdf$/i.test(file?.name || '') || file.size > 25 * 1024 * 1024 ?
+      'Choose a PDF e-book no larger than 25 MB.' : '';
+  });
   const ebookSubmit = button('Publish E-Book', 'ebook-publish-button', 'submit');
   const ebookFeedback = status();
   const ebookForm = el('form', {class: 'ebook-upload-form'},
@@ -231,7 +234,7 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
     el('div', {class: 'ebook-upload-fields'},
       field('E-Book Title', ebookTitle), field('Description', ebookDescription),
       field('Price (₹)', ebookPrice, PRICE_HINT),
-      field('PDF File', ebookPdf, 'Upload the full paid book. Add a separate Demo PDF after publishing.')),
+      field('PDF File', ebookPdf, 'Upload the full paid book, up to 25 MB. Add a separate Demo PDF after publishing.')),
     el('div', {class: 'ebook-upload-actions'}, ebookSubmit), ebookFeedback);
   const loadEbooks = (message = '') => loadInto(ebookList, ctx, async () => {
     const rows = await get('/admin/ebooks');
@@ -243,8 +246,8 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
       editPrice.defaultValue = String(book.price / 100);
       const editPdf = rule(el('input', {type: 'file', accept: pdfAccept}), (_, control) => {
         const file = control.files[0];
-        return file && (!/\.pdf$/i.test(file.name) || file.size > 12 * 1024 * 1024) ?
-          'Choose a PDF no larger than 12 MB.' : '';
+        return file && (!/\.pdf$/i.test(file.name) || file.size > 25 * 1024 * 1024) ?
+          'Choose a PDF no larger than 25 MB.' : '';
       });
       const editSubmit = button('Save E-Book Changes', null, 'submit');
       const editCancel = button('Cancel', 'secondary');
@@ -254,7 +257,7 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
         field('E-Book Title', editTitle), field('Description', editDescription),
         field('Price (₹)', editPrice, PRICE_HINT),
         field('Replace Full PDF (optional)', editPdf,
-          `Current full PDF: ${book.pages} pages. Leave blank to keep the existing file.`),
+          `Current full PDF: ${book.pages} pages. Replacement limit: 25 MB. Leave blank to keep the existing file.`),
         el('div', {class: 'actions'}, editSubmit, editCancel), editFeedback);
       editCancel.addEventListener('click', () => { editForm.reset(); ebookView.close(); });
       bindForm(editForm, editSubmit, editFeedback, async () => {

@@ -2,6 +2,7 @@ import {connectionFailed} from './connection.js';
 
 const firebaseBase = 'https://www.gstatic.com/firebasejs/11.10.0/';
 const DEVICE_KEY = 'mission-selection-device-id';
+let ebookDownloadBase = '';
 
 // A random id for this browser/app install; the server lets only one device at a time use an account.
 export function deviceId() {
@@ -16,7 +17,8 @@ export function deviceId() {
 
 export const DEVICE_CONFLICT_EVENT = 'mission-selection:device-in-use';
 
-export async function api(path, {ctx, auth = false, method = 'GET', json, binary, image = false, blob = false, imageUpload} = {}) {
+export async function api(path, {ctx, auth = false, method = 'GET', json, binary, image = false, blob = false,
+  imageUpload, directDownload = false} = {}) {
   const signal = ctx?.signal;
   const check = () => {
     if (ctx && !ctx.current()) throw new DOMException('Request cancelled', 'AbortError');
@@ -42,7 +44,7 @@ export async function api(path, {ctx, auth = false, method = 'GET', json, binary
   if (binary !== undefined) headers.set('Content-Type', imageUpload || 'application/octet-stream');
   let response;
   try {
-    response = await fetch(`/api${path}`, {
+    response = await fetch(`${directDownload && ebookDownloadBase ? ebookDownloadBase : '/api'}${path}`, {
       method, headers, signal, cache: 'no-store', redirect: 'error',
       body: json === undefined ? binary : JSON.stringify(json)
     });
@@ -100,6 +102,7 @@ export async function releaseDevice({user}) {
 
 export async function firebaseAuth() {
   const config = await api('/config');
+  ebookDownloadBase = config.ebookDownloadBase || '';
   if (config.dummyLogin) return {...dummyAuth(), personalTimetable: config.personalTimetable};
   const [{initializeApp}, sdk] = await Promise.all([
     import(`${firebaseBase}firebase-app.js`),

@@ -193,7 +193,8 @@ export function showEbook(main, ctx, bookId, action) {
     }
     pdfReader(content, ctx, {...book, pagePath: `/ebooks/${idPart(book.id)}/pages`,
       savedItem: {type: 'ebook', id: String(book.id), title: book.title, pages: book.pages,
-        pagePath: `/ebooks/${idPart(book.id)}/pages`}});
+        pagePath: `/ebooks/${idPart(book.id)}/pages`,
+        deviceDownloadPath: `/ebooks/${idPart(book.id)}/download`}});
   });
 }
 
@@ -211,7 +212,6 @@ export function showEbookDemo(main, ctx, bookId) {
 
 export function pdfReader(main, ctx, book) {
   main.classList.add('pdf-reader');
-  let page = 1;
   let zoomLevel = 100;
   let pinchStartDistance = 0;
   let pinchStartZoom = zoomLevel;
@@ -269,9 +269,6 @@ export function pdfReader(main, ctx, book) {
   };
   const placeholder = pageNumber => el('div', {class: 'pdf-page-placeholder', 'aria-hidden': 'true'},
     `Page ${pageNumber} · loading as you read`);
-  const setPage = pageNumber => {
-    page = Math.max(1, Math.min(book.pages, pageNumber));
-  };
   const loadPage = async pageNumber => {
     const node = pageNodes[pageNumber - 1];
     if (!node || objectUrls.has(pageNumber) || loadingPages.has(pageNumber)) return;
@@ -305,19 +302,9 @@ export function pdfReader(main, ctx, book) {
       if (entry.isIntersecting) visiblePages.add(pageNumber);
       else visiblePages.delete(pageNumber);
     }
-    const visible = entries.filter(entry => entry.isIntersecting)
-      .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-    if (visible) setPage(Number(visible.target.dataset.page));
     const nearby = new Set([...visiblePages].flatMap(number =>
       [number - 1, number, number + 1].filter(value => value > 0 && value <= book.pages)));
     for (const pageNumber of nearby) loadPage(pageNumber);
-    for (const [pageNumber, objectUrl] of objectUrls) {
-      if (Math.abs(pageNumber - page) > 3 && !visiblePages.has(pageNumber)) {
-        URL.revokeObjectURL(objectUrl);
-        objectUrls.delete(pageNumber);
-        pageNodes[pageNumber - 1].replaceChildren(placeholder(pageNumber));
-      }
-    }
   }, {rootMargin: '900px 0px'}) : null;
   for (const pageNode of pageNodes) {
     observer?.observe(pageNode);
@@ -337,7 +324,6 @@ export function pdfReader(main, ctx, book) {
     for (const objectUrl of objectUrls.values()) URL.revokeObjectURL(objectUrl);
     objectUrls.clear();
   }, {once: true});
-  setPage(1);
   if (!observer) {
     for (let pageNumber = 1; pageNumber <= book.pages; pageNumber++) loadPage(pageNumber);
   }

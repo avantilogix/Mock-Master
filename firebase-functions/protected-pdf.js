@@ -21,7 +21,8 @@ export async function sendPdfDownload(req, res, pdf, filename, {pageCount, rende
   res.type('png').send(image);
 }
 
-export async function makeProtectedPdf(source, pages, phone, renderPage, copyright = false) {
+export async function makeProtectedPdf(source, pages, phone, renderPage, copyright = false,
+  processDocument = operation => operation()) {
   const output = await PDFDocument.create();
   const font = copyright ? await output.embedFont(StandardFonts.Helvetica) : null;
   if (copyright) {
@@ -29,15 +30,19 @@ export async function makeProtectedPdf(source, pages, phone, renderPage, copyrig
     output.setSubject('Personal use only. Redistribution is not permitted.');
   }
   for (let page = 1; page <= pages; page++) {
-    const image = await output.embedPng(await renderPage(source, page, phone));
-    const target = output.addPage([595, 842]);
-    const bottom = copyright ? 24 : 0;
-    const scale = Math.min(595 / image.width, (842 - bottom) / image.height);
-    const width = image.width * scale;
-    const height = image.height * scale;
-    target.drawImage(image, { x: (595 - width) / 2, y: bottom + (842 - bottom - height) / 2, width, height });
-    if (font) target.drawText('Copyright Mission Selection and licensors. Personal use only.', {
-      x: 20, y: 8, size: 9, font, color: rgb(.2, .2, .2),
+    await processDocument(async () => {
+      const image = await output.embedPng(await renderPage(source, page, phone));
+      // Flush this page now so pdf-lib can release its decoded pixels before the next render.
+      await image.embed();
+      const target = output.addPage([595, 842]);
+      const bottom = copyright ? 24 : 0;
+      const scale = Math.min(595 / image.width, (842 - bottom) / image.height);
+      const width = image.width * scale;
+      const height = image.height * scale;
+      target.drawImage(image, { x: (595 - width) / 2, y: bottom + (842 - bottom - height) / 2, width, height });
+      if (font) target.drawText('Copyright Mission Selection and licensors. Personal use only.', {
+        x: 20, y: 8, size: 9, font, color: rgb(.2, .2, .2),
+      });
     });
   }
   return Buffer.from(await output.save());

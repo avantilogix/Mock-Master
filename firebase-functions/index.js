@@ -14,7 +14,8 @@ import { registerVideoFileRoute, registerVideoRoutes } from './chapter-videos.js
 import { registerPublishedRoutes } from './published.js';
 import { comingSoonCourses, courseCutoff, expiryInput, publishingMedia, requireActive, visibleCourses } from './publishing-media.js';
 import {defaultHomeBanners, homeBanners} from './home-banners.js';
-import { sendPdfDownload } from './protected-pdf.js';
+import { makeProtectedPdf, sendPdfDownload } from './protected-pdf.js';
+import {createDocumentQueue, createFileCache} from './document-limits.js';
 import { currentAffairs } from './current-affairs.js';
 import { firebaseFreeMaterialWorkspace, freeMaterialFolders, registerWorkspaceRoutes } from './workspace-routes.js';
 import { chapterInput, folderView, idInput, validateFolderSnapshot, validateItemFolder } from './workspace.js';
@@ -296,6 +297,15 @@ function createApp() {
     res.json({changed: true});
   });
   const raw = express.raw({ type: 'application/octet-stream', limit: '12mb', inflate: false });
+  const ebookRaw = [
+    express.raw({type: 'application/octet-stream', limit: '25mb', inflate: false}),
+    (req, _res, next) => {
+      if (Buffer.isBuffer(req.body) && req.body.length > 25 * 1024 * 1024) {
+        fail(413, 'Choose an e-book PDF no larger than 25 MB.');
+      }
+      next();
+    },
+  ];
   const limit = max => rateLimit({
     windowMs: 60_000,
     limit: max,
@@ -314,16 +324,9 @@ function createApp() {
     keySecret: razorpayKeySecret.value() || process.env.RAZORPAY_KEY_SECRET,
   });
   const demoLimit = limit(60);
-  let documentJobs = 0;
-  async function processDocument(operation) {
-    if (documentJobs >= 4) fail(503, 'Document processing is busy. Please retry.');
-    documentJobs++;
-    try {
-      return await operation();
-    } finally {
-      documentJobs--;
-    }
-  }
+  const processDocument = createDocumentQueue();
+  const ebookFiles = createFileCache();
+  const ebookDownloads = createFileCache();
 
   const login = async (req, res, next) => {
     const [scheme, token, extra] = (req.get('Authorization') || '').split(' ');
@@ -394,6 +397,7 @@ function createApp() {
         apiKey: parameterValue(firebaseApiKeyParameter),
         authDomain: parameterValue(firebaseAuthDomainParameter),
       },
+      ebookDownloadBase: `https://asia-south1-${parameterValue(firebaseProjectIdParameter)}.cloudfunctions.net/api/api`,
       social: socialConfig,
       publishingMedia: true,
     });
@@ -1086,10 +1090,27 @@ function createApp() {
     const book = await ownedEbook(req, req.params.id);
     const page = Number(req.params.page);
     if (!Number.isInteger(page) || page < 1 || page > book.pages) fail(404, 'Page not found.');
-    const [pdf] = await bucket.file(book.pdfFile || `ebooks/${book.id}.pdf`).download();
+    const path = book.pdfFile || `ebooks/${book.id}.pdf`;
+    const pdf = await ebookFiles(path, async () => (await bucket.file(path).download())[0]);
     res.type('png').send(await processDocument(() => renderPage(pdf, page, req.user.phone)));
   });
-  api.get('/ebooks/:id/download', () => fail(403, 'Save this e-book inside the app instead.'));
+  api.get('/ebooks/:id/download', async (req, res) => {
+    const book = await ownedEbook(req, req.params.id);
+    const path = book.pdfFile || `ebooks/${book.id}.pdf`;
+    const key = JSON.stringify([path, book.pages, req.user.uid, req.user.phone]);
+    const pdf = await ebookDownloads(key, async () => {
+      const started = Date.now();
+      console.info('E-book export started', {ebookId: book.id, pages: book.pages});
+      const source = await ebookFiles(path, async () => (await bucket.file(path).download())[0]);
+      const result = await makeProtectedPdf(source, book.pages, req.user.phone, renderPage, true, processDocument);
+      console.info('E-book export completed', {
+        ebookId: book.id, pages: book.pages, bytes: result.length, durationMs: Date.now() - started,
+      });
+      return result;
+    });
+    const filename = `${book.title.replace(/[^a-z0-9 ._-]+/gi, '_') || 'E-book'}.pdf`;
+    res.type('pdf').attachment(filename).send(pdf);
+  });
 
   async function freeMaterial(id) {
     const item = value(await db.collection('freeMaterials').doc(id).get());
@@ -2068,7 +2089,7 @@ function createApp() {
       orders: orders.filter(order => order.ebook === book.id).length,
     })));
   });
-  api.post('/admin/ebooks', raw, async (req, res) => {
+  api.post('/admin/ebooks', ebookRaw, async (req, res) => {
     if (!Buffer.isBuffer(req.body)) fail(400, 'Upload a PDF.');
     const price = Number(req.query.price);
     if (!Number.isInteger(price) || price < 100 || price > 10_000_000) fail(422, 'Price must be ₹1–₹1,00,000.');
@@ -2089,7 +2110,7 @@ function createApp() {
     }
     res.status(201).json({ id, pages });
   });
-  api.put('/admin/ebooks/:id', raw, async (req, res) => {
+  api.put('/admin/ebooks/:id', ebookRaw, async (req, res) => {
     const ref = db.collection('ebooks').doc(req.params.id);
     const existing = value(await ref.get());
     if (!existing) fail(404, 'E-book not found.');
@@ -2255,6 +2276,7 @@ const appInstance = createApp();
 let superAdminBootstrap;
 export const api = onRequest({
   region: 'asia-south1',
+  cors: /^https:\/\/mission-selection-ba819\.(web\.app|firebaseapp\.com)$/,
   memory: '2GiB',
   cpu: 2,
   timeoutSeconds: 300,

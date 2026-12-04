@@ -528,44 +528,73 @@ export function showVideo(main, ctx, courseId, videoId, query) {
     const {videos = [], downloadsEnabled} = await protectedGet(ctx, `/courses/${idPart(courseId)}`);
     const video = videos.find(item => String(item.id) === videoId);
     if (!video) throw new Error('This video is not available in the course.');
-    const linkResult = await protectedGet(ctx, `/videos/${idPart(videoId)}/link`);
-    const url = typeof linkResult?.url === 'string' && linkResult.url.trim() &&
-      !/^(null|undefined)$/i.test(linkResult.url.trim()) ? linkResult.url : '';
-    if (!url) throw new Error('The video link is unavailable. Please try again later.');
+    const videoLink = `/videos/${idPart(videoId)}/link`;
+    const playbackLink = async () => {
+      const linkResult = await protectedGet(ctx, videoLink);
+      const url = typeof linkResult?.url === 'string' && linkResult.url.trim() &&
+        !/^(null|undefined)$/i.test(linkResult.url.trim()) ? linkResult.url : '';
+      if (!url) throw new Error('The video link is unavailable. Please try again later.');
+      return new URL(url, location.origin).href;
+    };
+    const playbackUrl = await playbackLink();
     main.replaceChildren(back(), ...heading(video.title, `${video.subject} · ${video.chapter}`), content);
     const download = downloadsEnabled ? saveControl(ctx, {type: 'course-video', id: String(videoId), courseId,
       title: video.title, videoLink: `/videos/${idPart(videoId)}/link`}) : null;
     download?.classList.add('video-download-action');
-    const playbackUrl = new URL(url, location.origin).href;
     const feedback = status();
+    const retry = button('Retry video', 'secondary');
+    retry.hidden = true;
     const player = el('video', {class: 'chapter-video', src: playbackUrl, controls: '', controlslist: 'nodownload',
       preload: 'metadata', playsinline: '', 'aria-label': video.title});
-    player.load();
-    let fallbackAttempted = false;
+    const reconnect = async () => {
+      const position = player.currentTime;
+      const resume = !player.paused;
+      const url = await playbackLink();
+      if (!ctx.current()) return;
+      retry.hidden = true;
+      player.addEventListener('loadedmetadata', () => {
+        if (!ctx.current()) return;
+        if (Number.isFinite(position) && position > 0) player.currentTime = position;
+        if (resume) player.play().catch(error => {
+          if (ctx.current() && error.name !== 'AbortError') say(feedback, 'Tap Play to continue the video.');
+        });
+      }, {once: true, signal: ctx.signal});
+      player.src = url;
+      player.load();
+    };
+    let retryAttempted = false;
     player.addEventListener('error', async () => {
-      if (fallbackAttempted) {
-        say(feedback, 'The video file could not be opened. Try downloading it or check with the administrator.', true);
+      if (!ctx.current()) return;
+      if (retryAttempted) {
+        retry.hidden = false;
+        say(feedback, 'The video could not be played. Retry on a stable connection. If it still fails, ask the administrator to check the video format.', true);
         return;
       }
-      fallbackAttempted = true;
+      retryAttempted = true;
       try {
-        const response = await fetch(playbackUrl, {credentials: 'omit', cache: 'no-store', redirect: 'follow'});
-        if (!response.ok) {
-          const body = await response.json().catch(() => null);
-          throw new Error(body?.error || `Video request failed (${response.status}).`);
-        }
-        const blob = await response.blob();
-        if (!ctx.current() || !blob.size) throw new Error('The video file is empty or unavailable.');
-        player.src = URL.createObjectURL(blob);
-        player.load();
+        await reconnect();
       } catch (error) {
-        say(feedback, error.message || 'The video file could not be opened. Please try again later.', true);
+        if (ctx.current()) {
+          retry.hidden = false;
+          say(feedback, error.message, true);
+        }
       }
     });
+    retry.addEventListener('click', () => run(retry, feedback, async () => {
+      retryAttempted = true;
+      await reconnect();
+      say(feedback, 'Tap Play to continue the video.');
+    }));
+    ctx.signal.addEventListener('abort', () => {
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+    }, {once: true});
     content.replaceChildren(el('section', {class: 'panel'},
       download,
       player,
-      feedback));
+      feedback, retry));
+    player.load();
   });
 }
 

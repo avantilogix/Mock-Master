@@ -1,5 +1,4 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { pipeline } from 'node:stream/promises';
 import { fail } from './documents.js';
 import { chapterInput, idInput, validateFolderSnapshot } from './workspace.js';
 
@@ -15,7 +14,7 @@ export function registerVideoFileRoute(api, { db, bucket, value, videoUser, requ
     if (!ticket) fail(403, 'This video link is invalid.');
     const access = value(await db.collection('videoAccessTickets').doc(ticket[1]).get());
     const actual = Buffer.from(digest(ticket[2]), 'hex');
-    const valid = Array.isArray(access?.tickets) && access.tickets.some(entry => {
+    const valid = Array.isArray(access?.tickets) && access.tickets.find(entry => {
       const expected = Buffer.from(entry.secretHash || '', 'hex');
       return entry.expires > Date.now() && actual.length === expected.length && timingSafeEqual(actual, expected);
     });
@@ -26,24 +25,12 @@ export function registerVideoFileRoute(api, { db, bucket, value, videoUser, requ
     await requirePurchase(user, item.course);
     if (req.query.download === '1') fail(403, 'Save this video inside the app instead.');
     if (!Number.isSafeInteger(item.size) || item.size < 1) fail(500, 'Video size is invalid.');
-    let start = 0;
-    let end = item.size - 1;
-    const range = req.get('Range');
-    if (range) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (!match || (!match[1] && !match[2])) return res.status(416).set('Content-Range', `bytes */${item.size}`).end();
-      if (!match[1]) start = Math.max(0, item.size - Number(match[2]));
-      else {
-        start = Number(match[1]);
-        if (match[2]) end = Math.min(end, Number(match[2]));
-      }
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= item.size) {
-        return res.status(416).set('Content-Range', `bytes */${item.size}`).end();
-      }
-      res.status(206).set('Content-Range', `bytes ${start}-${end}/${item.size}`);
-    }
-    res.set({ 'Accept-Ranges': 'bytes', 'Content-Type': item.type, 'Content-Length': String(end - start + 1) });
-    await pipeline(bucket.file(item.mediaFile || pathFor(item.id)).createReadStream({start, end, validation: false}), res);
+    // Storage handles ranges without the response-size and timeout limits of Hosting/Functions.
+    const [url] = await bucket.file(item.mediaFile || pathFor(item.id)).getSignedUrl({
+      version: 'v4', action: 'read', expires: Math.min(valid.expires, Date.now() + 60_000),
+      responseType: item.type, responseDisposition: 'inline',
+    });
+    res.set('Cache-Control', 'private, no-store').redirect(307, url);
   });
 }
 

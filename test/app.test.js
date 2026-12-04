@@ -880,7 +880,32 @@ test('admins list published content with dates, edit it, and delete it safely', 
   assert.ok(!(await request('/courses', 'student')).body.some(item => item.id === id));
 });
 
-test('standalone e-books are paid online only, legacy manual orders can still be reviewed, and pages cannot be exported', async t => {
+test('full e-book uploads and replacements accept 25 MB but reject larger PDFs', async t => {
+  const {server, db} = jsonServer(t, new Map([['admin', {uid: 'admin', phone: '+919000000032'}]]));
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const upload = (path, method, body) => fetch(base + path, {
+    method, headers: {Authorization: 'Bearer admin', 'Content-Type': 'application/octet-stream'}, body,
+  });
+  const query = new URLSearchParams({title: 'Large e-book', description: 'Upload size boundary', price: '9900'});
+  const pdf = Buffer.alloc(25 * 1024 * 1024, ' ');
+  fixturePdf().copy(pdf);
+  const created = await upload(`/admin/ebooks?${query}`, 'POST', pdf);
+  assert.equal(created.status, 201);
+  const {id} = await created.json();
+  assert.equal(db.prepare('SELECT length(pdf) AS size FROM ebooks WHERE id=?').get(id).size, pdf.length);
+  const replaced = await upload(`/admin/ebooks/${id}?${query}`, 'PUT', pdf);
+  assert.equal(replaced.status, 200);
+  assert.deepEqual(await replaced.json(), {pages: 1});
+  const oversized = Buffer.concat([pdf, Buffer.from(' ')]);
+  assert.equal((await upload(`/admin/ebooks?${query}`, 'POST', oversized)).status, 413);
+  assert.equal((await upload(`/admin/ebooks/${id}?${query}`, 'PUT', oversized)).status, 413);
+  assert.equal((await upload(`/admin/ebooks/${id}/demo`, 'PUT', pdf)).status, 413);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM ebooks').get().count, 1);
+  assert.equal(db.prepare('SELECT length(pdf) AS size FROM ebooks WHERE id=?').get(id).size, pdf.length);
+});
+
+test('standalone e-books are paid online only and downloads are protected multi-page PDFs', async t => {
   const db = openDatabase(':memory:');
   const users = new Map([
     ['buyer', { uid: 'buyer', phone: '+919000000031' }],
@@ -932,6 +957,22 @@ test('standalone e-books are paid online only, legacy manual orders can still be
   assert.equal(replaced.status, 200);
   assert.deepEqual(await replaced.json(), {pages: 2});
   assert.equal((await request(`/ebooks/${id}/pages/2`, 'buyer')).status, 403);
+  db.prepare("UPDATE ebook_orders SET payment_status='approved', payment='razorpay:pay-ebook' WHERE id=?")
+    .run(orderId);
+  const [download, ...pages] = await Promise.all([
+    request(`/ebooks/${id}/download`, 'buyer'),
+    ...Array.from({length: 7}, (_, index) => request(`/ebooks/${id}/pages/${index % 2 + 1}`, 'buyer')),
+  ]);
+  assert.deepEqual(pages.map(response => response.status), Array(7).fill(200));
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get('content-type'), /application\/pdf/);
+  const buyerPdf = Buffer.from(await download.arrayBuffer());
+  assert.equal(await pageCount(buyerPdf), 2);
+  const adminDownload = await request(`/ebooks/${id}/download`, 'admin');
+  assert.equal(adminDownload.status, 200);
+  assert.notDeepEqual(Buffer.from(await adminDownload.arrayBuffer()), buyerPdf);
+  db.prepare("UPDATE ebook_orders SET payment_status='pending', payment='' WHERE id=?").run(orderId);
+  assert.equal((await request(`/ebooks/${id}/download`, 'buyer')).status, 403);
   assert.equal((await request(`/admin/payments/${orderId}/reject`, 'admin', 'POST',
     {note: 'Transaction could not be verified'})).status, 410);
   assert.equal((await request(`/ebooks/${id}/pages/1`, 'buyer')).status, 403);

@@ -94,6 +94,11 @@ test('e-book details and demo editors hide the catalog and return to updated ent
     await row.getByRole('button', {name: `Edit ${title}`, exact: true}).click();
     await expect(editor.getByLabel('Description')).toHaveValue('Original e-book');
     await editor.getByLabel('E-Book Title').fill(`${title} updated`);
+    const largePdf = Buffer.alloc(25 * 1024 * 1024, ' ');
+    pdf.copy(largePdf);
+    await editor.getByLabel('Replace Full PDF (optional)').setInputFiles({
+      name: 'full-book.pdf', mimeType: 'application/pdf', buffer: largePdf,
+    });
     await editor.getByRole('button', {name: 'Save E-Book Changes', exact: true}).click();
     await expect(activeEditor(page)).toHaveCount(0);
     await expect(row.locator(':scope > summary')).toHaveText(`${title} updated`);

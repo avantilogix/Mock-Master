@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { ConsoleLog, TwaGenerator, TwaManifest } from '@bubblewrap/core';
 
 const target = resolve('android/generated');
-const appVersion = 31;
+const appVersion = 32;
 const razorpayCheckoutVersion = '1.6.41';
 const keystore = process.env.MISSION_SELECTION_KEYSTORE_PATH;
 if (!keystore) throw new Error('Set MISSION_SELECTION_KEYSTORE_PATH.');
@@ -37,11 +37,13 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.content.SharedPreferences;
 import android.app.AlertDialog;
 import android.view.View;
 import android.view.WindowManager;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
@@ -85,6 +87,7 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
     private boolean wasFullscreen;
     private ValueCallback<Uri[]> pendingFiles;
     private boolean paymentInProgress;
+    private boolean backNavigationPending;
     private File pendingDownload;
     private String pendingDownloadName;
     private String pendingDownloadType;
@@ -92,6 +95,10 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::onBackPressed);
+        }
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE,
                 WindowManager.LayoutParams.FLAG_SECURE);
         webView = new WebView(this);
@@ -460,9 +467,25 @@ public class LauncherActivity extends Activity implements PaymentResultWithDataL
                 .show();
             return;
         }
-        if (fullscreenVideo != null) hideFullscreenVideo();
-        else if (webView.canGoBack()) webView.goBack();
-        else super.onBackPressed();
+        if (fullscreenVideo != null) {
+            hideFullscreenVideo();
+            return;
+        }
+        if (backNavigationPending) return;
+        backNavigationPending = true;
+        webView.evaluateJavascript(
+            "typeof window.__missionSelectionBack === 'function' ? window.__missionSelectionBack() : null",
+            handled -> {
+                backNavigationPending = false;
+                if (isFinishing() || "true".equals(handled)) return;
+                if (!"false".equals(handled) && webView.canGoBack()) webView.goBack();
+                else new AlertDialog.Builder(this)
+                    .setTitle("Exit Mission Selection?")
+                    .setMessage("Do you want to close the app?")
+                    .setNegativeButton("Stay", null)
+                    .setPositiveButton("Exit", (dialog, which) -> finish())
+                    .show();
+            });
     }
 
     @Override
@@ -482,7 +505,7 @@ const manifestSource = await readFile(androidManifest, 'utf8');
 await writeFile(androidManifest, manifestSource
   .replace('<manifest xmlns:android=', '<manifest xmlns:android=')
   .replace('    <application', '    <uses-permission android:name="android.permission.INTERNET" />\n\n    <application')
-  .replace('android:name="LauncherActivity"', 'android:name="LauncherActivity"\n            android:theme="@android:style/Theme.Material.Light.NoActionBar"')
+  .replace('android:name="LauncherActivity"', 'android:name="LauncherActivity"\n            android:theme="@android:style/Theme.Material.Light.NoActionBar"\n            android:enableOnBackInvokedCallback="true"')
   .replace(/<activity\b[^>]*android:name="LauncherActivity"[^>]*>/, activity => {
     const configChanges = /android:configChanges="([^"]*)"/;
     const existing = configChanges.exec(activity);

@@ -27,6 +27,7 @@ export function createDocumentQueue({max = 4, waitMs = 20_000} = {}) {
 // Every page of a book is a separate request, so recently used files are kept instead of downloaded again each time.
 export function createFileCache({entries = 2, maxBytes = 40 * 1024 * 1024} = {}) {
   const cache = new Map();
+  const pending = new Map();
   return async function get(key, load) {
     const hit = cache.get(key);
     if (hit) {
@@ -34,11 +35,18 @@ export function createFileCache({entries = 2, maxBytes = 40 * 1024 * 1024} = {})
       cache.set(key, hit);
       return hit;
     }
-    const value = await load();
-    if (value.length <= maxBytes) {
-      cache.set(key, value);
-      while (cache.size > entries) cache.delete(cache.keys().next().value);
+    if (pending.has(key)) return pending.get(key);
+    const loading = Promise.resolve().then(load);
+    pending.set(key, loading);
+    try {
+      const value = await loading;
+      if (value.length <= maxBytes) {
+        cache.set(key, value);
+        while (cache.size > entries) cache.delete(cache.keys().next().value);
+      }
+      return value;
+    } finally {
+      pending.delete(key);
     }
-    return value;
   };
 }

@@ -54,3 +54,24 @@ test('book files are loaded once for many pages and the cache stays small', asyn
   await cached('big#1', oversized);
   assert.equal(loads, 6, 'files over the size limit are never kept');
 });
+
+test('simultaneous requests share a file load and failed loads can be retried', async () => {
+  const cached = createFileCache();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let loads = 0;
+  const load = async () => { loads++; await gate; return Buffer.from('protected PDF'); };
+  const first = cached('book-version:user', load);
+  const second = cached('book-version:user', load);
+  await Promise.resolve();
+  assert.equal(loads, 1);
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a, b);
+  let failures = 0;
+  const fail = async () => { failures++; throw new Error('Storage unavailable'); };
+  const failed = await Promise.allSettled([cached('other-version:user', fail), cached('other-version:user', fail)]);
+  assert.equal(failures, 1);
+  assert.ok(failed.every(result => result.status === 'rejected' && result.reason.message === 'Storage unavailable'));
+  assert.equal((await cached('other-version:user', async () => Buffer.from('retry'))).toString(), 'retry');
+});

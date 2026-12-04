@@ -99,7 +99,7 @@ test('Firebase chapter uploads validate and retain their course folder', async (
   assert.equal(objects.has(`chapter-videos/${replacementId}`), true);
 });
 
-test('Firebase video links recheck access on every range request and after revocation', async t => {
+test('Firebase videos redirect every accepted size to private Storage after rechecking access', async t => {
   const bytes = Buffer.from('0123456789abcdef');
   const documents = new Map([['chapterVideos/v', {course: 'c', title: 'Video', type: 'video/mp4', size: bytes.length}]]);
   const ref = path => ({
@@ -111,7 +111,16 @@ test('Firebase video links recheck access on every range request and after revoc
     collection: name => ({doc: id => ref(`${name}/${id}`)}),
     runTransaction: async action => action({get: item => item.get(), set: (item, data) => item.set(data)}),
   };
-  const bucket = {file: () => ({createReadStream: ({start, end}) => Readable.from([bytes.subarray(start, end + 1)])})};
+  const signed = [];
+  let signingError;
+  const bucket = {file: path => ({
+    getSignedUrl: async options => {
+      if (signingError) throw signingError;
+      signed.push({path, ...options});
+      return ['https://storage.example/private-video?signed=short-lived'];
+    },
+    createReadStream: () => assert.fail('Video bytes must not pass through Functions'),
+  })};
   const value = snap => snap.exists ? {id: snap.id, ...snap.data()} : null;
   let allowed = true;
   let enabled = true;
@@ -133,20 +142,47 @@ test('Firebase video links recheck access on every range request and after revoc
   assert.equal((await fetch(`${base}/videos/v/file`)).status, 403);
   const link = await (await fetch(`${base}/videos/v/link`)).json();
   const path = link.url.replace('/api/', '/');
-  const partial = await fetch(base + path, {headers: {Range: 'bytes=2-5'}});
-  assert.equal(partial.status, 206);
-  assert.equal(partial.headers.get('content-range'), `bytes 2-5/${bytes.length}`);
-  assert.equal(await partial.text(), '2345');
+  const read = (url = path, headers) => fetch(base + url, {redirect: 'manual', headers});
+  const before = Date.now();
+  const partial = await read(path, {Range: 'bytes=2-5'});
+  assert.equal(partial.status, 307);
+  assert.equal(partial.headers.get('location'), 'https://storage.example/private-video?signed=short-lived');
+  assert.equal(partial.headers.get('cache-control'), 'private, no-store');
+  assert.equal(signed[0].path, 'chapter-videos/v');
+  assert.equal(signed[0].version, 'v4');
+  assert.equal(signed[0].action, 'read');
+  assert.equal(signed[0].responseType, 'video/mp4');
+  assert.equal(signed[0].responseDisposition, 'inline');
+  assert.ok(signed[0].expires >= before && signed[0].expires <= Date.now() + 60_000);
   const second = await (await fetch(`${base}/videos/v/link`)).json();
-  assert.equal((await fetch(base + path)).status, 200);
-  assert.equal((await fetch(base + second.url.replace('/api/', '/'))).status, 200);
-  assert.equal((await fetch(base + path, {headers: {Range: 'bytes=99-'}})).status, 416);
-  assert.equal((await fetch(base + path + '&download=1')).status, 403);
-  assert.equal((await fetch(base + path + '0')).status, 403);
+  assert.equal((await read()).status, 307);
+  assert.equal((await read(second.url.replace('/api/', '/'))).status, 307);
+  const item = documents.get('chapterVideos/v');
+  item.mediaFile = 'chapter-videos/replacement';
+  for (const size of [12 * 1024 * 1024, 300 * 1024 * 1024]) {
+    item.size = size;
+    assert.equal((await read(path, {Range: 'bytes=0-'})).status, 307);
+    assert.equal(signed.at(-1).path, 'chapter-videos/replacement');
+    assert.equal((await read()).status, 307);
+  }
+  const ticket = [...documents.values()].find(value => value.tickets);
+  ticket.tickets[0].expires = Date.now() + 5000;
+  assert.equal((await read()).status, 307);
+  assert.equal(signed.at(-1).expires, ticket.tickets[0].expires);
+  assert.equal((await read(path + '&download=1')).status, 403);
+  assert.equal((await read(path + '0')).status, 403);
+  const signedCount = signed.length;
   enabled = false;
-  assert.equal((await fetch(base + path)).status, 403);
+  assert.equal((await read()).status, 403);
   enabled = true;
   allowed = false;
-  assert.equal((await fetch(base + path)).status, 403);
+  assert.equal((await read()).status, 403);
   assert.equal((await fetch(`${base}/videos/v/link`)).status, 403);
+  assert.equal(signed.length, signedCount);
+  allowed = true;
+  signingError = new Error('Storage signing unavailable');
+  assert.equal((await read()).status, 500);
+  signingError = null;
+  ticket.tickets[0].expires = Date.now() - 1;
+  assert.equal((await read()).status, 403);
 });

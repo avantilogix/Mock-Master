@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {downloadQuestionPaper, openSaved, removeSaved, saveContent, savedItems, savedPart, savePdfDownload, saveResultDownload} from '../public/assets/saved-content.js';
+import {downloadQuestionPaper, openSaved, removeSaved, saveContent, saveDownload, savedItems, savedPart, savePdfDownload, saveResultDownload} from '../public/assets/saved-content.js';
 
 function fakeIndexedDB() {
   const stores = new Map();
@@ -166,4 +166,129 @@ test('e-books and Current Affairs saves require current server access', async t 
   enabled = false;
   await assert.rejects(openSaved(ctx, pdf.type, pdf.id), /no longer available/);
   await assert.rejects(openSaved(ctx, video.type, video.id), /no longer available/);
+});
+
+test('save progress counts completed stored pages, not requests started in parallel', async t => {
+  const oldDB = globalThis.indexedDB;
+  const oldFetch = globalThis.fetch;
+  t.after(() => { globalThis.indexedDB = oldDB; globalThis.fetch = oldFetch; });
+  globalThis.indexedDB = fakeIndexedDB();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let started;
+  const pageStarted = new Promise(resolve => { started = resolve; });
+  globalThis.fetch = async path => {
+    if (path === '/api/ebooks') return Response.json([{id: 'ebook', pages: 3}]);
+    if (path.startsWith('/api/ebooks/ebook/pages/')) {
+      if (path.endsWith('/1')) { started(); await gate; }
+      return new Response(path, {headers: {'Content-Type': 'image/png'}});
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  };
+  const ctx = {user: {uid: 'buyer', getIdToken: async () => 'token'}, current: () => true};
+  const progress = [];
+  const saving = saveContent(ctx, {type: 'ebook', id: 'ebook', title: 'Book', pages: 3,
+    pagePath: '/ebooks/ebook/pages'}, (completed, total) => progress.push([completed, total]));
+  await pageStarted;
+  assert.deepEqual(progress, []);
+  release();
+  await saving;
+  assert.deepEqual(progress, [[1, 3], [2, 3], [3, 3]]);
+});
+
+for (const [oldPages, newPages] of [[3, 2], [1, 3]]) {
+  test(`downloading an updated e-book refreshes ${oldPages} cached pages to ${newPages} published pages`, async t => {
+    const oldDB = globalThis.indexedDB;
+    const oldFetch = globalThis.fetch;
+    t.after(() => { globalThis.indexedDB = oldDB; globalThis.fetch = oldFetch; });
+    globalThis.indexedDB = fakeIndexedDB();
+    let pages = oldPages;
+    let revision = 'old';
+    let approved = true;
+    globalThis.fetch = async path => {
+      if (path === '/api/ebooks') return Response.json([{id: 'ebook', title: 'Updated book', pages}]);
+      if (path.startsWith('/api/ebooks/ebook/pages/')) {
+        return approved ? new Response(`${revision}:${path}`, {headers: {'Content-Type': 'image/png'}}) :
+          Response.json({error: 'Purchase approval required'}, {status: 403});
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    };
+    const ctx = {user: {uid: 'buyer', getIdToken: async () => 'token'}, current: () => true};
+    const item = {type: 'ebook', id: 'ebook', title: 'Book', pages: oldPages, pagePath: '/ebooks/ebook/pages'};
+    await saveContent(ctx, item);
+    const original = await openSaved(ctx, item.type, item.id);
+    pages = newPages;
+    revision = 'updated';
+    // The open reader may still hold metadata from before the book was replaced.
+    assert.equal(await saveDownload(ctx, item), true);
+    const saved = await openSaved(ctx, item.type, item.id);
+    assert.equal(saved.parts, newPages);
+    assert.equal(saved.title, 'Updated book');
+    assert.equal((await savedItems('buyer')).length, 1);
+    assert.equal(await (await savedPart(saved, newPages)).text(), `updated:/api/ebooks/ebook/pages/${newPages}`);
+    if (newPages < oldPages) await assert.rejects(savedPart(original, oldPages), /incomplete/);
+    assert.equal(await saveDownload(ctx, item), false);
+    approved = false;
+    pages++;
+    await assert.rejects(saveDownload(ctx, item), /Purchase approval required/);
+    assert.equal((await savedItems('buyer'))[0].parts, newPages);
+    assert.equal(await (await savedPart(saved, 1)).text(), 'updated:/api/ebooks/ebook/pages/1');
+  });
+}
+
+test('e-book device export uses the complete protected PDF, not the cached first page', async t => {
+  const oldDB = globalThis.indexedDB;
+  const oldFetch = globalThis.fetch;
+  const oldWindow = globalThis.window;
+  const oldDocument = globalThis.document;
+  const oldFileReader = globalThis.FileReader;
+  t.after(() => {
+    globalThis.indexedDB = oldDB;
+    globalThis.fetch = oldFetch;
+    globalThis.window = oldWindow;
+    globalThis.document = oldDocument;
+    globalThis.FileReader = oldFileReader;
+  });
+  globalThis.indexedDB = fakeIndexedDB();
+  const exported = {metadata: null, chunks: [], finished: false,
+    begin(metadata) { this.metadata = JSON.parse(metadata); },
+    append(chunk) { this.chunks.push(Buffer.from(chunk, 'base64')); return true; },
+    finish() { this.finished = true; },
+    abort() { this.finished = false; }};
+  globalThis.window = {MissionSelectionDownloads: exported};
+  globalThis.document = {};
+  globalThis.FileReader = class {
+    async readAsDataURL(blob) {
+      this.result = `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`;
+      this.onload();
+    }
+  };
+  let protectedPdf = Buffer.from('%PDF-complete-protected-book');
+  let pages = 2;
+  globalThis.fetch = async path => {
+    if (path === '/api/ebooks') return Response.json([{id: 'ebook', pages}]);
+    if (/^\/api\/ebooks\/ebook\/pages\/[1-3]$/.test(path)) {
+      return new Response(new Blob([path], {type: 'image/png'}), {headers: {'Content-Type': 'image/png'}});
+    }
+    if (path === '/api/ebooks/ebook/download') {
+      return new Response(protectedPdf, {headers: {'Content-Type': 'application/pdf'}});
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  };
+  const ctx = {user: {uid: 'buyer', getIdToken: async () => 'token'}, current: () => true};
+  const item = {type: 'ebook', id: 'ebook', title: 'E-book', pages: 2,
+    pagePath: '/ebooks/ebook/pages', deviceDownloadPath: '/ebooks/ebook/download'};
+  await saveDownload(ctx, item);
+  assert.equal(exported.metadata.type, 'application/pdf');
+  assert.match(exported.metadata.name, /\.pdf$/);
+  assert.deepEqual(Buffer.concat(exported.chunks), protectedPdf);
+  assert.equal(exported.finished, true);
+  pages = 3;
+  protectedPdf = Buffer.from('%PDF-updated-complete-protected-book');
+  exported.chunks = [];
+  exported.finished = false;
+  assert.equal(await saveDownload(ctx, item), true);
+  assert.equal((await savedItems('buyer'))[0].parts, 3);
+  assert.deepEqual(Buffer.concat(exported.chunks), protectedPdf);
+  assert.equal(exported.finished, true);
 });
