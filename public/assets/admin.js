@@ -1,9 +1,10 @@
 import {api} from './services.js';
 import {adminEditorView} from './admin-editor.js';
+import {adminUsers} from './admin-users.js?v=users-ui-v1';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {visibilitySelect} from './visibility.js';
-import {courseAnalyticsPanel} from './course-analytics.js';
-import {publishedManager, weekdays} from './admin-manage.js?v=student-results-register-v1';
+import {courseAnalyticsPanel} from './course-analytics.js?v=users-count-v1';
+import {publishedManager, weekdays} from './admin-manage.js?v=remove-physical-books-v1';
 import {freeMaterialsAdmin} from './free-materials.js?v=compact-free-material-v1';
 import {couponAdmin} from './coupons.js?v=edit-icon-alignment-v1';
 import {deletionRequestsAdmin} from './deletion-requests.js';
@@ -47,14 +48,14 @@ const rupeeInput = () => {
 };
 const toPaise = control => Math.round(control.valueAsNumber * 100);
 
-export function showAdmin(main, ctx, folderTarget = null) {
+export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
   main.append(...heading('Admin workspace', 'View payment records, publish learning material, and support users from your phone.'));
   const analytics = el('div', {class: 'admin-analytics'});
   main.append(analytics);
   loadInto(analytics, ctx, async () => {
     const result = await api('/admin/analytics', {ctx, auth: true});
     analytics.replaceChildren(...[
-      ['Users', result.students, 'profile', 'Active accounts'],
+      ['Users', result.users, 'profile', 'Registered accounts'],
       ['Courses', result.courses, 'courses', 'Published missions'],
       ['Purchases', result.purchases, 'missions', 'Approved access'],
       ['Revenue', `₹${(result.revenue / 100).toLocaleString('en-IN')}`, 'share', 'Total collected'],
@@ -68,7 +69,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const get = path => api(path, {ctx, auth: true});
   const banners = homeBannersAdmin(ctx);
   let manager;
-  const publishes = /^\/admin\/(videos|physical-books|content\/|courses|seed-samples|timetable)/;
+  const publishes = /^\/admin\/(videos|content\/|courses|seed-samples|timetable)/;
   const post = async (path, body) => {
     const result = await api(path, {ctx, auth: true, method: 'POST', ...body});
     if (publishes.test(path) && !path.endsWith('/videos/upload')) manager?.reload();
@@ -79,12 +80,9 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const samples = button('Load Sample Missions', 'secondary');
   const sampleStatus = status();
   const content = el('div');
-  const physicalBooks = el('div');
-  const physicalOrders = el('div');
   const ebookList = el('div', {class: 'ebook-list'});
   const ebookView = adminEditorView(ebookList);
   const ebooks = el('div', {}, ebookView.node);
-  const students = el('div');
   const videoCoursePlaceholder = el('select', {required: ''});
   const videoTitle = el('input', {required: '', maxlength: '120'});
   const videoDescription = el('textarea', {rows: '3', required: '', maxlength: '1000'});
@@ -362,69 +360,6 @@ export function showAdmin(main, ctx, folderTarget = null) {
     say(sampleStatus, `${result.courses} sample missions are available in the catalog.`);
   }, 'Loading sample missions…'));
 
-  const physicalTitle = el('input', {required: '', maxlength: '120'});
-  const physicalDescription = el('textarea', {rows: '3', required: '', maxlength: '2000'});
-  const physicalPrice = rupeeInput();
-  const stock = el('input', {type: 'number', min: '0', max: '10000', step: '1', required: ''});
-  const physicalActive = el('input', {type: 'checkbox'});
-  physicalActive.checked = true;
-  const physicalCovers = ctx.publishingMedia ? coverPicker(ctx) : null;
-  const physicalSubmit = button('Publish Physical Book', null, 'submit');
-  const physicalFeedback = status();
-  const physicalForm = el('form', {}, field('Book Title', physicalTitle),
-    field('Description', physicalDescription), field('Price (₹)', physicalPrice, PRICE_HINT),
-    field('Stock', stock), el('label', {class: 'choice'}, physicalActive, 'Show this book in the store'), physicalCovers?.node,
-    physicalSubmit, physicalFeedback);
-  const loadPhysicalBooks = () => loadInto(physicalBooks, ctx, async () => {
-    const rows = await get('/admin/physical-books');
-    physicalBooks.replaceChildren(entries(rows, 'No physical books published.', item => [
-      el('strong', {}, item.title), el('p', {class: 'muted'},
-        `₹${(item.price / 100).toFixed(2)} · ${item.stock} in stock`),
-    ]));
-  });
-  bindForm(physicalForm, physicalSubmit, physicalFeedback, async () => {
-    const images = await physicalCovers?.upload();
-    await post('/admin/physical-books', {json: {
-      title: textValue(physicalTitle, 'Book title'), description: textValue(physicalDescription, 'Description'),
-      price: toPaise(physicalPrice), stock: stock.valueAsNumber, active: physicalActive.checked, images,
-    }});
-    physicalForm.reset();
-    physicalActive.checked = true;
-    physicalCovers?.clear();
-    say(physicalFeedback, 'Physical book published.');
-    loadPhysicalBooks();
-  }, 'Publishing book…');
-
-  const loadPhysicalOrders = () => loadInto(physicalOrders, ctx, async () => {
-    const orders = await get('/admin/physical-orders');
-    physicalOrders.replaceChildren(...(orders.length ? orders.map(order => {
-      const tracking = el('input', {maxlength: '100', placeholder: 'Tracking / courier reference'});
-      tracking.value = order.tracking || '';
-      const note = el('input', {maxlength: '500', placeholder: 'Customer note'});
-      note.value = order.review_note || order.reviewNote || '';
-      const feedback = status();
-      const controls = el('div', {class: 'actions'});
-      for (const [nextStatus, label] of [['approved', 'Approve Payment'], ['shipped', 'Mark Shipped'], ['delivered', 'Delivered'], ['cancelled', 'Cancel']]) {
-        const action = button(label, nextStatus === 'cancelled' ? 'danger secondary' : 'secondary');
-        action.disabled = order.status === nextStatus;
-        action.addEventListener('click', () => run(action, feedback, async () => {
-          await post(`/admin/physical-orders/${idPart(order.id)}/status`, {json: {
-            status: nextStatus, tracking: tracking.value, note: note.value,
-          }});
-          say(feedback, `Order updated to ${nextStatus}.`);
-          setTimeout(loadPhysicalOrders, 350);
-        }, 'Updating order…'));
-        controls.append(action);
-      }
-      return el('article', {class: 'payment-request'},
-        el('div', {class: 'payment-request-head'}, el('div', {}, el('strong', {}, order.name),
-          el('p', {class: 'muted'}, order.phone || order.accountPhone)), el('span', {class: `request-state ${order.status}`}, order.status)),
-        el('h3', {}, order.bookTitle), el('p', {}, `${order.quantity} copies · ₹${(order.amount / 100).toFixed(2)}`),
-        el('p', {class: 'entry-text'}, order.address), el('p', {class: 'muted'}, `UPI reference: ${order.transaction_ref || order.transactionRef}`),
-        field('Tracking Reference', tracking), field('Order Note', note), controls, feedback);
-    }) : [el('p', {class: 'empty'}, 'No physical book orders yet.')]));
-  });
-
   const day = el('select', {required: ''}, weekdays.map(value => el('option', {value}, value)));
   const scheduleTitle = el('input', {required: '', maxlength: '120'});
   const start = el('input', {type: 'time', required: ''});
@@ -444,34 +379,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
     scheduleForm.reset();
     say(scheduleFeedback, 'Timetable session published.');
   }, 'Publishing schedule…');
-  const loadStudents = () => loadInto(students, ctx, async () => {
-    const rows = await get('/admin/students');
-    students.replaceChildren(...(rows.length ? rows.map(student => {
-      const disabled = Boolean(student.disabled);
-      const action = button(disabled ? 'Reactivate Account' : 'Disable Account',
-        disabled ? 'secondary student-action student-reactivate' : 'danger secondary student-action student-disable');
-      const feedback = status();
-      action.addEventListener('click', () => run(action, feedback, async () => {
-        await post(`/admin/students/${idPart(student.uid)}/status`, {json: {disabled: !disabled}});
-        say(feedback, disabled ? 'Account reactivated.' : 'Account disabled.');
-        setTimeout(loadStudents, 350);
-      }, 'Updating account…'));
-      const deviceNote = student.device ? el('p', {class: 'muted'},
-        `Signed in on ${student.device.name} · active ${new Date(student.device.seenAt).toLocaleString('en-IN',
-          {timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short'})} IST`) : null;
-      const release = student.device ? button('Sign Out Device', 'secondary student-action') : null;
-      release?.addEventListener('click', () => run(release, feedback, async () => {
-        await api(`/admin/students/${idPart(student.uid)}/device`, {ctx, auth: true, method: 'DELETE'});
-        say(feedback, 'Device signed out. The user can now sign in on any device.');
-        setTimeout(loadStudents, 350);
-      }, 'Signing out device…'));
-      return el('article', {class: 'student-control'},
-        el('div', {class: 'student-control-details'}, el('strong', {}, student.name || 'User'),
-          el('span', {class: disabled ? 'student-state is-disabled' : 'student-state'}, disabled ? 'Disabled' : 'Active'),
-          el('p', {class: 'muted'}, student.phone), deviceNote),
-        action, release, feedback);
-    }) : [el('p', {class: 'empty'}, 'No signed-in students yet.')]));
-  });
+  const userAccounts = adminUsers({ctx});
 
   const title = el('input', {required: '', maxlength: '120'});
   const description = el('textarea', {rows: '3', required: '', maxlength: '2000'});
@@ -511,6 +419,11 @@ export function showAdmin(main, ctx, folderTarget = null) {
   });
   manager = publishedManager({ctx, rupeeInput, toPaise, questionData, priceHint: PRICE_HINT, courses: () => courseList,
     onChange: type => { if (type === 'courses') refresh().catch(() => {}); }});
+  if (editorTarget?.get('editId') && editorTarget?.get('editKind')) {
+    Promise.resolve(manager.reload()).finally(() => {
+      manager.openEdit(editorTarget.get('editKind'), editorTarget.get('editId'));
+    });
+  }
   const paymentPanel = panel('Payment Approvals',
     el('div', {class: 'admin-payment-toolbar'},
       el('p', {class: 'muted payment-panel-description'},
@@ -528,14 +441,10 @@ export function showAdmin(main, ctx, folderTarget = null) {
   loadEbooks();
   main.append(panel('Student Timetable', scheduleForm),
     panel('E-Books', ebookForm, ebooks),
-    panel('Physical Books', physicalForm, physicalBooks),
-    panel('Physical Book Orders', physicalOrders),
-    panel('User Accounts', students),
+    panel('User Accounts', userAccounts.node),
     panel('Social Media Links', socialForm),
     panel('YouTube Videos', videoForm));
-  loadPhysicalBooks();
-  loadPhysicalOrders();
-  loadStudents();
+  userAccounts.load();
 
   const example = JSON.stringify([{prompt: 'What is 2 + 2?', options: ['3', '4'], answer: 1}], null, 2);
   let currentTestStep = 1;
@@ -972,7 +881,7 @@ export function showAdmin(main, ctx, folderTarget = null) {
       'aria-label': `Filter ${label}`, hidden: ''});
     search.addEventListener('input', () => {
       const term = search.value.trim().toLowerCase();
-      workspace.querySelectorAll('.manage-item, .payment-request, .student-control, .timetable-card, .entries > li, .coupon-card').forEach(row => {
+      workspace.querySelectorAll('.manage-item, .payment-request, .uc-card, .timetable-card, .entries > li, .coupon-card').forEach(row => {
         row.hidden = Boolean(term) && !row.textContent.toLowerCase().includes(term);
       });
       workspace.querySelectorAll('.admin-payment-group').forEach(group => {
@@ -1052,14 +961,10 @@ export function showAdmin(main, ctx, folderTarget = null) {
       open: () => openList({label: 'Referral Credits', list: referralReward.node, onOpen: referralReward.reload})},
     {label: 'E-Books', description: 'Upload and price protected PDF books', icon: 'ebook',
       open: () => openList({label: 'E-Books', list: ebooks, add: findPanel('E-Books'), addLabel: 'Add E-Book'})},
-    {label: 'Physical Books', description: 'Inventory and published book list', icon: 'book-stack',
-      open: () => openList({label: 'Physical Books', managerType: 'physicalBooks', list: manager.node, add: findPanel('Physical Books'), addLabel: 'Add Physical Book'})},
-    {label: 'Book Orders', description: 'Physical-book fulfillment and tracking', icon: 'package',
-      open: () => openList({label: 'Book Orders', list: findPanel('Physical Book Orders')})},
     {label: 'Timetable', description: 'Published student timetable', icon: 'calendar-clock',
       open: () => openList({label: 'Timetable', managerType: 'schedules', list: manager.node, add: findPanel('Student Timetable'), addLabel: 'Add Timetable Session'})},
     {label: 'Users', description: 'Accounts, activation, and disabling', icon: 'students',
-      open: () => openList({label: 'Users', list: findPanel('Student Accounts')})},
+      open: () => openList({label: 'Users', list: findPanel('User Accounts')})},
     {label: 'Deletion Requests', description: 'Account deletion requests from the public page', icon: 'students',
       open: () => openList({label: 'Deletion Requests', list: deletionRequests.node, onOpen: deletionRequests.reload})},
     {label: 'Support', description: 'Student help requests', icon: 'support',
@@ -1070,8 +975,8 @@ export function showAdmin(main, ctx, folderTarget = null) {
   const showOverview = () => {
     const groups = [
       ['Learning', ['Courses', 'Home Banners', 'Mock Tests', 'Free Test Series', 'Study Materials', 'Free Study Material', 'Learning Resources']],
-      ['Commerce', ['Course Payments', 'Coupons', 'Referral Credits', 'Course-Wise Analytics', 'E-Books', 'Physical Books', 'Book Orders']],
-      ['Operations', ['YouTube Videos', 'Timetable', 'Students', 'Deletion Requests', 'Support', 'Social Links']],
+      ['Commerce', ['Course Payments', 'Coupons', 'Referral Credits', 'Course-Wise Analytics', 'E-Books']],
+      ['Operations', ['YouTube Videos', 'Timetable', 'Users', 'Deletion Requests', 'Support', 'Social Links']],
     ];
     menu.replaceChildren(...groups.map(([label, names]) => el('section', {class: 'admin-area-group'},
       el('h2', {}, label),

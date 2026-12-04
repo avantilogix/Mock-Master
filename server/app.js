@@ -22,11 +22,12 @@ import {courseAnalytics, emailInput} from '../firebase-functions/course-analytic
 import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from '../firebase-functions/result-pdf.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, registerCouponAdmin, sqliteCoupons} from '../firebase-functions/coupons.js';
 import {razorpayCheckoutFields, requireOrderAmount, requireRazorpay, requireValidSignature} from '../firebase-functions/razorpay.js';
-import {PHYSICAL_NO_STOCK_NOTE, PHYSICAL_PAID_NOTE, physicalQuantity, shippingAddress} from '../firebase-functions/physical-orders.js';
 import {registerDeletionAdmin, registerPublicDeletionRoutes, registerSelfDeletion, sqliteAccountDeletion} from '../firebase-functions/account-deletion.js';
 import {currentReward, registerReferralRewardAdmin, sqliteReferralReward} from '../firebase-functions/referral-reward.js';
 import {activeDevice, checkDevice, registerDeviceAdmin, registerDeviceSession, sqliteDeviceStore} from '../firebase-functions/device-session.js';
-import {createEmailOtpStore, registerEmailOtpRoutes} from '../firebase-functions/email-otp.js';
+import {allowedWhileIncomplete, canonicalPhone, incompleteProfileBody, missingProfileFields} from '../firebase-functions/profile.js';
+import {createEmailOtpStore, createMailer, registerEmailOtpRoutes} from '../firebase-functions/email-otp.js';
+import {welcomeEmail} from '../firebase-functions/email-templates.js';
 
 function text(value, label, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) fail(422, `${label} is required (maximum ${max} characters).`);
@@ -79,8 +80,8 @@ async function buildReceiptPdf({student, order, course}) {
     {x:405,y:735,size:9,font:regular,color:muted});
   page.drawText('BILLED TO',{x:38,y:690,size:8,font:bold,color:muted});
   const billedName = typeof student?.name === 'string' && student.name.trim() ? student.name.trim() : 'Student';
-  const billedPhone = typeof student?.phone === 'string' && student.phone.trim() ? student.phone.trim() :
-    (typeof student?.mobile === 'string' && student.mobile.trim() ? `+91${student.mobile.replace(/\D/g,'')}` : 'Mission Selection account');
+  const billedPhone = canonicalPhone(student) || (typeof student?.phone === 'string' && student.phone.trim() ?
+    student.phone.trim() : 'Mission Selection account');
   page.drawText(billedName,{x:38,y:668,size:12,font:bold});
   page.drawText(billedPhone,{x:38,y:648,size:10,font:regular,color:muted});
   page.drawRectangle({x:38,y:500,width:519,height:104,color:rgb(.96,.98,1),borderColor:rgb(.78,.86,.95),borderWidth:1});
@@ -102,7 +103,7 @@ async function buildReceiptPdf({student, order, course}) {
 
 export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adminUids = [], adminPhones = [],
   trustLocalProxy = false,
-  videoDir = join(tmpdir(), 'mock-master-videos'), dummyLogin = false, authRequestLimit = 120, singleDevice = !dummyLogin }) {
+  videoDir = join(tmpdir(), 'mock-master-videos'), dummyLogin = false, authRequestLimit = 120, singleDevice = !dummyLogin, requireProfile = false }) {
   const app = express();
   if (trustLocalProxy) app.set('trust proxy', 'loopback');
   app.disable('x-powered-by');
@@ -146,9 +147,9 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       throw error;
     }
   }
+  const superAdminUsernames = new Set(['admin', 'khilraj']);
   const admins = new Set(adminUids);
   const normalizePhone = value => String(value || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-  const adminMobiles = new Set(adminPhones.map(normalizePhone));
   const linkSecret = randomBytes(32);
   const videoSignature = (id, uid, expires) => createHmac('sha256', linkSecret).update(`${id}|${uid}|${expires}`).digest('base64url');
   const videoPath = id => resolve(videoDir, id.replace(/[^A-Za-z0-9-]/g, ''));
@@ -161,7 +162,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
 
   const login = async (req, res, next) => {
     const [scheme, token, extra] = (req.get('Authorization') || '').split(' ');
-    if (scheme.toLowerCase() !== 'bearer' || !token || extra !== undefined) fail(401, 'Sign in with your username and password.');
+    if (scheme.toLowerCase() !== 'bearer' || !token || extra !== undefined)     fail(401, 'Sign in with your username and password.');
     let user;
     try {
       user = await verifyToken(token);
@@ -174,7 +175,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     run(`INSERT INTO users (uid, phone) VALUES (?, ?) ON CONFLICT (uid) DO UPDATE SET phone=excluded.phone
       WHERE excluded.phone != '' AND users.phone != excluded.phone`, user.uid, accountPhone);
     if (user.username) run('UPDATE users SET username=? WHERE uid=?', user.username, user.uid);
-    const student = one('SELECT disabled, username, mobile, phone, email FROM users WHERE uid=?', user.uid);
+    const student = one('SELECT disabled, username, mobile, phone, email, name, first_name, last_name FROM users WHERE uid=?', user.uid);
     const savedMobile = String(student?.mobile || '').replace(/\D/g, '');
     const effectivePhone = savedMobile ? `+91${savedMobile}` :
       (student?.phone && mobile.test(student.phone) ? student.phone : accountPhone);
@@ -182,14 +183,19 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) return res.status(403).json({
       error: 'This account is disabled. Contact support to request reactivation.', code: 'account-disabled',
     });
-    const isAdminUser = admins.has(user.uid) || adminMobiles.has(normalizePhone(user.phone)) ||
-      ['admin', 'khilraj'].includes(String(student?.username || user.username || '').toLowerCase());
+    const isAdminUser = admins.has(user.uid) ||
+      superAdminUsernames.has(String(student?.username || user.username || '').toLowerCase());
     // Students may be signed in on one device at a time. Admins and account deletion are exempt.
     if (singleDevice && !isAdminUser && !(req.method === 'DELETE' && req.path === '/me')) {
       const refused = await checkDevice(devices, { uid: user.uid, header: req.get('X-Device-Id'), userAgent: req.get('User-Agent') });
       if (refused) return res.status(403).json(refused);
     }
     req.user = { ...user, phone: effectivePhone, admin: isAdminUser };
+    if (requireProfile && !isAdminUser && !allowedWhileIncomplete(req.method, req.path)) {
+      const missing = missingProfileFields({ name: student.name, firstName: student.first_name,
+        lastName: student.last_name, mobile: student.mobile, email: student.email });
+      if (missing.length) return res.status(403).json(incompleteProfileBody(missing));
+    }
     next();
   };
   const admin = (req, res, next) => {
@@ -215,6 +221,10 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   }
   api.use(express.json({ limit: '1mb', inflate: false }));
   const emailOtpStore = createEmailOtpStore();
+  const mailer = dummyLogin ? null : createMailer({
+    host: process.env.SMTP_HOST, port: process.env.SMTP_PORT, username: process.env.SMTP_USERNAME,
+    password: process.env.SMTP_PASSWORD, fromAddress: process.env.EMAIL_FROM_ADDRESS, fromName: process.env.EMAIL_FROM_NAME,
+  });
   registerEmailOtpRoutes(api, {
     store: emailOtpStore,
     dummyLogin,
@@ -304,7 +314,6 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       FROM reviews r JOIN users s USING (uid) WHERE r.course=? ORDER BY r.rowid DESC LIMIT 100`, req.params.id));
   });
   api.get('/timetable', (_req, res) => res.json(all('SELECT * FROM schedules ORDER BY day, starts_at')));
-  api.get('/physical-books', (_req, res) => res.json(all('SELECT id, title, description, price, stock FROM physical_books WHERE active=1 ORDER BY rowid DESC')));
   api.get('/videos', (_req, res) => res.json(all(`SELECT v.id, v.title, v.description, v.video_id AS videoId,
     v.created_at AS createdAt, c.title AS courseTitle FROM videos v LEFT JOIN courses c ON c.id=v.course
     WHERE v.course=''
@@ -321,10 +330,10 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (!video) fail(404, 'Video not found.');
     const student = one('SELECT phone, disabled FROM users WHERE uid=?', uid);
     if (!student || student.disabled) fail(403, 'This account is disabled. Contact support to request reactivation.');
-    if (course(video.course).archived && !admins.has(uid) && !adminMobiles.has(normalizePhone(student.phone))) {
+    if (course(video.course).archived && !admins.has(uid)) {
       fail(404, 'Course not found.');
     }
-    if (!admins.has(uid) && !adminMobiles.has(normalizePhone(student.phone)) && !owns(uid, video.course)) {
+    if (!admins.has(uid) && !owns(uid, video.course)) {
       fail(403, 'Purchase this course to unlock it.');
     }
     if (req.query.download === '1') fail(403, 'Save this video inside the app instead.');
@@ -363,14 +372,18 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const cleanEmail = rawEmail.endsWith('@accounts.mission-selection.invalid') ? '' : rawEmail;
     const cleanUsername = cleanText(username);
     const cleanMobile = cleanText(mobile);
-    res.json({ uid, name: cleanName, firstName: cleanFirst || cleanName.split(/\s+/)[0] || '',
-      lastName: cleanLast || cleanName.split(/\s+/).slice(1).join(' '),
+    const profile = { name: cleanName, firstName: cleanFirst || cleanName.split(/\s+/)[0] || '',
+      lastName: cleanLast || cleanName.split(/\s+/).slice(1).join(' '), email: cleanEmail, mobile: cleanMobile };
+    const missingFields = admin || !requireProfile ? [] : missingProfileFields(profile);
+    res.json({ uid, name: cleanName, firstName: profile.firstName,
+      lastName: profile.lastName,
       email: cleanEmail, username: cleanUsername, mobile: cleanMobile, phone: cleanMobile || cleanText(phone), admin, examPreference,
+      profileComplete: missingFields.length === 0, missingFields,
       examPreferences: examPreference ? examPreference.split(',').map(item => item.trim()).filter(Boolean) : [],
       purchases: all(`SELECT o.course FROM orders o JOIN courses c ON c.id=o.course
         WHERE o.uid=? AND o.payment_status='approved' AND o.payment IS NOT NULL AND TRIM(o.payment)!='' AND c.archived=0`, uid).map(p => p.course) });
   });
-  api.put('/me', (req, res) => {
+  api.put('/me', async (req, res) => {
     const current = one('SELECT name, first_name, last_name, email, username, mobile, exam_preference FROM users WHERE uid=?', req.user.uid);
     const cleanText = value => {
       const text = typeof value === 'string' ? value.trim() : '';
@@ -388,17 +401,39 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const examPreference = selectedExams.join(',');
     const email = cleanText(current.email);
     const username = cleanText(current.username);
-    const mobile = cleanText(current.mobile);
-    const initialEmail = email || (req.body?.email === undefined ? '' : emailInput(req.body.email));
+    const mobile = req.body?.mobile === undefined ? cleanText(current.mobile) :
+      (/^[6-9]\d{9}$/.test(String(req.body.mobile).replace(/\D/g, '')) ?
+        String(req.body.mobile).replace(/\D/g, '') : fail(422, 'Enter a valid 10-digit mobile number.'));
+    const initialEmail = req.body?.email !== undefined ? emailInput(req.body.email) : email;
+    if (req.body?.email !== undefined) {
+      const duplicate = one('SELECT uid FROM users WHERE lower(email)=? AND uid<>?', initialEmail, req.user.uid);
+      if (duplicate) fail(409, 'This email address is already registered.');
+    }
     const initialUsername = username || (req.body?.username === undefined ? '' :
       (/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(String(req.body.username).trim()) ?
         String(req.body.username).trim().toLowerCase() : fail(422, 'Enter a valid username.')));
-    const initialMobile = mobile || (req.body?.mobile === undefined ? '' :
-      (/^[6-9]\d{9}$/.test(String(req.body.mobile).replace(/\D/g, '')) ?
-        String(req.body.mobile).replace(/\D/g, '') : fail(422, 'Enter a valid mobile number.')));
-    run(`UPDATE users SET name=?, first_name=?, last_name=?, email=?, username=?, mobile=?, exam_preference=? WHERE uid=?`,
-      name, firstName, lastName, initialEmail, initialUsername, initialMobile, examPreference, req.user.uid);
-    res.json({name, firstName, lastName, email: initialEmail, username: initialUsername,
+    const initialMobile = mobile;
+    if (requireProfile && !req.user.admin) {
+      const missing = missingProfileFields({ name, firstName, lastName, mobile: initialMobile, email: initialEmail });
+      if (missing.length) return res.status(422).json({ ...incompleteProfileBody(missing),
+        error: 'First name, last name, mobile number and email are required.' });
+    }
+    run(`UPDATE users SET name=?, first_name=?, last_name=?, email=?, username=?, mobile=?, exam_preference=?,
+      phone=CASE WHEN ?<>'' THEN '+91' || ? ELSE phone END WHERE uid=?`,
+    name, firstName, lastName, initialEmail, initialUsername, initialMobile, examPreference,
+    initialMobile, initialMobile, req.user.uid);
+    // The welcome email goes out once, when the sign-up profile first becomes complete.
+    const wasIncomplete = missingProfileFields({ name: current.name, firstName: current.first_name,
+      lastName: current.last_name, mobile: current.mobile, email: current.email }).length > 0;
+    if (mailer && !req.user.admin && wasIncomplete && initialEmail && !one('SELECT welcome_sent_at FROM users WHERE uid=?', req.user.uid)?.welcome_sent_at) {
+      try {
+        await mailer.send(initialEmail, welcomeEmail({ name: firstName || name, email: initialEmail, username: initialUsername }));
+        run('UPDATE users SET welcome_sent_at=? WHERE uid=?', new Date().toISOString(), req.user.uid);
+      } catch (error) {
+        console.error('Welcome email failed:', error.code || error.message);
+      }
+    }
+    res.json({name, firstName, lastName, email: cleanText(initialEmail), username: cleanText(initialUsername),
       mobile: initialMobile, examPreference, examPreferences: selectedExams});
   });
   api.get('/my-courses', (req, res) => res.json(all(`SELECT c.id, c.title, c.description, c.price,
@@ -430,55 +465,6 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       req.user.uid, `MS${randomUUID().replaceAll('-', '').slice(0, 6).toUpperCase()}`, referrer.uid);
     run('UPDATE referrals SET credits=credits+? WHERE uid=?', reward, referrer.uid);
     res.sendStatus(204);
-  });
-  api.get('/physical-orders', (req, res) => res.json(all(`SELECT o.id, b.title, o.quantity, o.amount, o.status, o.review_note AS reviewNote,
-    o.tracking, o.created_at AS createdAt FROM physical_orders o JOIN physical_books b ON b.id=o.book
-    WHERE o.uid=? ORDER BY o.created_at DESC`, req.user.uid)));
-  // Physical books are paid only through Razorpay: the order is created after the payment signature is verified.
-  api.post('/physical-orders', (_req, res) => {
-    res.status(410).json({ error: 'Physical books are purchased online with Razorpay.' });
-  });
-  api.post('/physical-orders/razorpay-order', paymentLimit, async (req, res) => {
-    const gateway = requireRazorpay(razorpay);
-    const book = one('SELECT * FROM physical_books WHERE id=? AND active=1', req.body?.bookId);
-    if (!book || book.stock < 1) fail(404, 'This physical book is not available.');
-    const quantity = physicalQuantity(req.body?.quantity, book.stock);
-    const address = shippingAddress(req.body?.address);
-    const amount = quantity * book.price;
-    checkQuotedAmount(req.body?.expectedAmount, amount);
-    requireOrderAmount(amount);
-    const order = await gateway.createOrder({ amount, notes: { uid: req.user.uid, physicalBook: book.id } });
-    run(`INSERT INTO razorpay_physical_orders (id, uid, book, quantity, amount, address, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`, order.id, req.user.uid, book.id, quantity, amount, address, new Date().toISOString());
-    res.status(201).json({ order_id: order.id, amount: order.amount, currency: order.currency,
-      key_id: gateway.keyId, description: book.title });
-  });
-  api.post('/physical-orders/razorpay-verify', paymentLimit, (req, res) => {
-    const gateway = requireRazorpay(razorpay);
-    const fields = razorpayCheckoutFields(req.body);
-    requireValidSignature(gateway, fields);
-    let result;
-    transaction(() => {
-      const pending = one('SELECT * FROM razorpay_physical_orders WHERE id=? AND uid=?', fields.orderId, req.user.uid);
-      if (!pending) fail(404, 'Payment order not found.');
-      if (pending.status === 'paid') {
-        if (pending.payment_id !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
-        result = one('SELECT id, status FROM physical_orders WHERE transaction_ref=?', fields.paymentId);
-        return;
-      }
-      // Payment is already captured, so a sold-out book becomes a pending order for the admin to resolve.
-      const reserved = run('UPDATE physical_books SET stock=stock-? WHERE id=? AND stock>=?',
-        pending.quantity, pending.book, pending.quantity).changes > 0;
-      const now = new Date().toISOString();
-      const id = randomUUID();
-      const status = reserved ? 'approved' : 'pending';
-      run('INSERT INTO physical_orders VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        id, req.user.uid, pending.book, pending.quantity, pending.amount, fields.paymentId, pending.address, status,
-        reserved ? PHYSICAL_PAID_NOTE : PHYSICAL_NO_STOCK_NOTE, '', now, now);
-      run("UPDATE razorpay_physical_orders SET status='paid', payment_id=? WHERE id=?", fields.paymentId, pending.id);
-      result = { id, status };
-    });
-    res.json({ success: true, ...result });
   });
   api.get('/courses/:id', (req, res) => {
     const { id, downloads_enabled: downloadsEnabled } = course(req.params.id);
@@ -608,7 +594,6 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     for (const [table, status] of [
       ['razorpay_orders', 'cancelled'],
       ['razorpay_ebook_orders', 'cancelled'],
-      ['razorpay_physical_orders', 'cancelled'],
     ]) {
       const pending = one(`SELECT id FROM ${table} WHERE id=? AND uid=?`, orderId, req.user.uid);
       if (pending) {
@@ -658,10 +643,30 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   api.get('/ebooks/:id/payment', (req, res) => {
     const book = one('SELECT id, title, price FROM ebooks WHERE id=? AND archived=0', req.params.id);
     if (!book) fail(404, 'E-book not found.');
+    const amount = Number.isSafeInteger(book.price) && book.price >= 0 ? book.price : 0;
     const order = one(`SELECT id, amount, payment_status AS status, transaction_ref AS reference,
       payment_note AS note, review_note AS reviewNote, submitted_at AS submittedAt
       FROM ebook_orders WHERE uid=? AND ebook=?`, req.user.uid, book.id);
-    res.json({ amount: book.price, onlinePayment: Boolean(razorpay), order });
+    const now = Date.now();
+    const couponAvailable = coupons.list().some(coupon =>
+      coupon.enabled && now >= Date.parse(coupon.startsAt) && now < Date.parse(coupon.endsAt) &&
+      coupon.usedCount < coupon.maxUsers && !coupons.used(coupon.code, req.user.uid));
+    res.json({ amount, onlinePayment: Boolean(razorpay), couponAvailable,
+      order: order ? {
+        id: String(order.id || ''),
+        amount: Number.isSafeInteger(order.amount) ? order.amount : amount,
+        status: ['approved', 'pending', 'rejected', 'cancelled'].includes(order.status) ? order.status : null,
+        reference: typeof order.reference === 'string' ? order.reference : '',
+        reviewNote: typeof order.reviewNote === 'string' ? order.reviewNote : '',
+      } : { id: '', amount, status: 'none', reference: '', reviewNote: '' } });
+  });
+  api.post('/ebooks/:id/checkout', paymentLimit, (req, res) => {
+    const book = one('SELECT id, title, price FROM ebooks WHERE id=? AND archived=0', req.params.id);
+    if (!book) fail(404, 'E-book not found.');
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
+    const discount = code ? couponDiscount(coupons.get(code), coupons.used(code, req.user.uid), book.price) : 0;
+    const totals = checkoutAmounts(book.price, discount, 0, false);
+    res.json({...totals, couponCode: code});
   });
   api.post('/ebooks/:id/razorpay-order', paymentLimit, async (req, res) => {
     const gateway = requireRazorpay(razorpay);
@@ -670,18 +675,21 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const existing = one('SELECT payment_status FROM ebook_orders WHERE uid=? AND ebook=?', req.user.uid, book.id);
     if (existing?.payment_status === 'approved') fail(409, 'You already own this e-book.');
     if (existing?.payment_status === 'pending') fail(409, 'A payment request is already waiting for admin review.');
-    checkQuotedAmount(req.body?.expectedAmount, book.price);
-    requireOrderAmount(book.price);
-    const order = await gateway.createOrder({amount: book.price, notes: {uid: req.user.uid, ebook: book.id}});
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
+    const discount = code ? couponDiscount(coupons.get(code), coupons.used(code, req.user.uid), book.price) : 0;
+    const totals = checkoutAmounts(book.price, discount, 0, false);
+    checkQuotedAmount(req.body?.expectedAmount, totals.amount);
+    requireOrderAmount(totals.amount);
+    const order = await gateway.createOrder({amount: totals.amount, notes: {uid: req.user.uid, ebook: book.id}});
     transaction(() => {
       const current = one('SELECT price FROM ebooks WHERE id=? AND archived=0', book.id);
       if (!current) fail(404, 'E-book not found.');
-      checkQuotedAmount(book.price, current.price);
+      checkQuotedAmount(totals.amount, totals.amount);
       const latest = one('SELECT payment_status FROM ebook_orders WHERE uid=? AND ebook=?', req.user.uid, book.id);
       if (latest?.payment_status === 'approved') fail(409, 'You already own this e-book.');
       if (latest?.payment_status === 'pending') fail(409, 'A payment request is already waiting for admin review.');
-      run('INSERT INTO razorpay_ebook_orders (id, uid, ebook, amount, created_at) VALUES (?, ?, ?, ?, ?)',
-        order.id, req.user.uid, book.id, book.price, new Date().toISOString());
+      run('INSERT INTO razorpay_ebook_orders (id, uid, ebook, amount, original_amount, coupon_code, discount_amount, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        order.id, req.user.uid, book.id, totals.amount, book.price, code, totals.discountAmount, new Date().toISOString());
     });
     res.status(201).json({order_id: order.id, amount: order.amount, currency: order.currency,
       key_id: gateway.keyId, description: book.title});
@@ -698,6 +706,11 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
         return;
       }
       const existing = one('SELECT id, payment_status FROM ebook_orders WHERE uid=? AND ebook=?', req.user.uid, pending.ebook);
+      if (pending.coupon_code) {
+        couponDiscount(coupons.get(pending.coupon_code), coupons.used(pending.coupon_code, req.user.uid),
+          pending.original_amount);
+        coupons.reserve(pending.coupon_code, req.user.uid, existing?.id || randomUUID());
+      }
       const now = new Date().toISOString();
       if (existing?.payment_status !== 'approved') {
         run(`INSERT INTO ebook_orders (id, uid, ebook, amount, transaction_ref, payment_note, payment, payment_status,
@@ -1198,7 +1211,8 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   registerCouponAdmin(api, coupons);
   registerReferralRewardAdmin(api, referralReward);
   registerDeviceAdmin(api, devices);
-  registerDeletionAdmin(api, accountDeletion, { isAdminPhone: phone => adminMobiles.has(normalizePhone(phone)) });
+  registerDeletionAdmin(api, accountDeletion, { isAdminPhone: () => false,
+    isAdminAccount: (uid, username) => admins.has(uid) || superAdminUsernames.has(String(username || '').toLowerCase()) });
   media.adminRoutes();
   comingSoon.adminRoutes();
   banners.adminRoutes();
@@ -1361,13 +1375,28 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     res.status(201).json({ id, videoId });
   });
   api.get('/admin/users', (_req, res) => res.json(all(`SELECT uid, phone, name, disabled, device_id AS deviceId,
-    device_seen_at AS seenAt, device_name AS name2 FROM users WHERE uid NOT LIKE 'deleted-%' ORDER BY name, phone LIMIT 500`)
-    .map(({ deviceId, seenAt, name2, ...student }) => ({ ...student, device: activeDevice({ deviceId, seenAt, name: name2 }) }))));
+    device_seen_at AS seenAt, device_name AS name2, first_name AS firstName, last_name AS lastName,
+    username, email, mobile FROM users WHERE uid NOT LIKE 'deleted-%' ORDER BY name, phone LIMIT 500`)
+    .map(({ deviceId, seenAt, name2, firstName, lastName, username, email, mobile, ...student }) => ({
+      ...student,
+      name: student.name || [firstName, lastName].filter(Boolean).join(' ') || '',
+      firstName: firstName || '',
+      lastName: lastName || '',
+      username: username || '',
+      email: email && !email.endsWith('@accounts.mission-selection.invalid') ? email : '',
+      mobile: mobile || '',
+      admin: admins.has(student.uid) || superAdminUsernames.has(String(username || '').toLowerCase()),
+      device: activeDevice({ deviceId, seenAt, name: name2 }),
+    }))));
   api.post('/admin/users/:uid/status', (req, res) => {
     const disabled = req.body?.disabled;
     if (typeof disabled !== 'boolean') fail(422, 'Choose a valid account status.');
+    const target = one('SELECT username FROM users WHERE uid=?', req.params.uid);
+    if (!target) fail(404, 'User not found.');
+    if (disabled && (admins.has(req.params.uid) || superAdminUsernames.has(String(target.username || '').toLowerCase()))) {
+     fail(403, 'Administrator accounts cannot be disabled.');
+    }
     run('UPDATE users SET disabled=? WHERE uid=?', disabled ? 1 : 0, req.params.uid);
-    if (!one('SELECT 1 FROM users WHERE uid=?', req.params.uid)) fail(404, 'Student not found.');
     res.sendStatus(204);
   });
   api.put('/admin/social', (req, res) => {
@@ -1386,36 +1415,6 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       text(req.body?.day, 'Day', 20), text(req.body?.startsAt, 'Start time', 20),
       text(req.body?.duration, 'Duration', 30), text(req.body?.description, 'Description', 1000), new Date().toISOString());
     res.status(201).json({ id });
-  });
-  api.get('/admin/physical-books', (_req, res) => res.json(all('SELECT * FROM physical_books ORDER BY rowid DESC')));
-  api.post('/admin/physical-books', (req, res) => {
-    const { price, stock } = req.body ?? {};
-    const active = req.body?.active ?? true;
-    if (!Number.isInteger(price) || price < 100 || price > 10_000_000 || !Number.isInteger(stock) || stock < 0 || stock > 10000) {
-      fail(422, 'Enter valid stock and a price from ₹1 to ₹100,000, in paise.');
-    }
-    if (typeof active !== 'boolean') fail(422, 'Choose whether the book is visible in the store.');
-    const id = randomUUID();
-    run('INSERT INTO physical_books (id, title, description, price, stock, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      id, text(req.body?.title, 'Title', 120), text(req.body?.description, 'Description', 2000), price, stock,
-      Number(active), new Date().toISOString());
-    res.status(201).json({ id });
-  });
-  api.get('/admin/physical-orders', (_req, res) => res.json(all(`SELECT o.*, COALESCE(NULLIF(s.name, ''), 'Student') AS name,
-    s.phone AS accountPhone, b.title AS bookTitle FROM physical_orders o JOIN users s ON s.uid=o.uid
-    JOIN physical_books b ON b.id=o.book ORDER BY CASE WHEN o.status='pending' THEN 0 ELSE 1 END, o.created_at DESC LIMIT 200`)));
-  api.post('/admin/physical-orders/:id/status', (req, res) => {
-    const order = one('SELECT * FROM physical_orders WHERE id=?', req.params.id);
-    if (!order) fail(404, 'Order not found.');
-    const status = req.body?.status;
-    if (!['approved', 'shipped', 'delivered', 'cancelled'].includes(status)) fail(422, 'Choose a valid order status.');
-    const tracking = typeof req.body?.tracking === 'string' ? req.body.tracking.trim().slice(0, 100) : order.tracking;
-    const reviewNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : order.review_note;
-    run('UPDATE physical_orders SET status=?, review_note=?, tracking=?, updated_at=? WHERE id=?',
-      status, reviewNote, tracking, new Date().toISOString(), order.id);
-    if (status === 'approved' && order.status === 'pending') run('UPDATE physical_books SET stock=stock-? WHERE id=? AND stock>=?',
-      order.quantity, order.book, order.quantity);
-    res.sendStatus(204);
   });
   affairs.adminRoutes();
   api.post('/admin/content/:kind', async (req, res) => {
@@ -1737,8 +1736,6 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       videos: all(`SELECT v.id, v.title, v.description, v.video_id AS videoId, v.course, c.title AS courseTitle,
         v.created_at AS createdAt FROM videos v LEFT JOIN courses c ON c.id=v.course ORDER BY v.created_at DESC`),
       resources: all("SELECT * FROM resources WHERE kind!='free-tests' ORDER BY created_at DESC").map(affairs.publicResource),
-      physicalBooks: all(`SELECT b.id, b.title, b.description, b.price, b.stock, b.active, b.created_at AS createdAt,
-        (SELECT COUNT(*) FROM physical_orders o WHERE o.book=b.id) AS orders FROM physical_books b ORDER BY b.created_at DESC`),
       schedules: all(`SELECT id, title, day, starts_at AS startsAt, duration, description, created_at AS createdAt
         FROM schedules ORDER BY created_at DESC`),
     });
@@ -1844,14 +1841,6 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
           body.body === undefined ? resource.body : text(body.body, 'Content', 10_000), body.publishedAt, id);
       }
     },
-    physicalBooks(id, body) {
-      found('physical_books', id, 'Physical book');
-      const { stock } = body;
-      if (!Number.isInteger(stock) || stock < 0 || stock > 10000) fail(422, 'Stock must be a whole number from 0 to 10,000.');
-      if (typeof body.active !== 'boolean') fail(422, 'Choose whether the book is visible in the store.');
-      run('UPDATE physical_books SET title=?, description=?, price=?, stock=?, active=? WHERE id=?', text(body.title, 'Title', 120),
-        text(body.description, 'Description', 2000), priceInput(body.price), stock, body.active ? 1 : 0, id);
-    },
     schedules(id, body) {
       found('schedules', id, 'Timetable session');
       run('UPDATE schedules SET title=?, day=?, starts_at=?, duration=?, description=? WHERE id=?', text(body.title, 'Title', 120),
@@ -1892,15 +1881,6 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       run('DELETE FROM resources WHERE id=?', id);
     },
     schedules: id => { found('schedules', id, 'Timetable session'); run('DELETE FROM schedules WHERE id=?', id); },
-    physicalBooks(id) {
-      found('physical_books', id, 'Physical book');
-      // Orders reference the book, so it is hidden from the store instead of being removed.
-      if (one('SELECT 1 FROM physical_orders WHERE book=?', id)) {
-        run('UPDATE physical_books SET active=0 WHERE id=?', id);
-        return { archived: true };
-      }
-      run('DELETE FROM physical_books WHERE id=?', id);
-    },
   };
   const managedType = type => Object.hasOwn(editors, type) ? type : fail(404, 'Content type not found.');
   api.put('/admin/published/:type/:id', async (req, res) => {

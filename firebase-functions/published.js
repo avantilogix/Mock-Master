@@ -85,13 +85,6 @@ export function registerPublishedRoutes(api, { db, bucket, value, text, byNewest
         publishedAt,
       };
     },
-    physicalBooks(body) {
-      if (!Number.isInteger(body.stock) || body.stock < 0 || body.stock > 10000 || typeof body.active !== 'boolean') {
-        fail(422, 'Enter a valid stock count and store visibility.');
-      }
-      return { title: text(body.title, 'Title', 120), description: text(body.description, 'Description', 2000),
-        price: price(body.price), stock: body.stock, active: body.active };
-    },
     schedules: body => ({
       title: text(body.title, 'Title', 120), day: text(body.day, 'Day', 20),
       startsAt: text(body.startsAt, 'Start time', 20), duration: text(body.duration, 'Duration', 30),
@@ -106,14 +99,13 @@ export function registerPublishedRoutes(api, { db, bucket, value, text, byNewest
     return id => counts.get(id) || 0;
   };
   api.get('/admin/published', async (_req, res) => {
-    const [lists, orders, attempts, physicalOrders] = await Promise.all([
+    const [lists, orders, attempts] = await Promise.all([
       Promise.all(keys.map(key => queryCollection(key))), queryCollection('orders'),
-      queryCollection('attempts'), queryCollection('physicalOrders'),
+      queryCollection('attempts'),
     ]);
     const data = Object.fromEntries(keys.map((key, index) => [key, lists[index].sort(byNewest)]));
     const enrollments = tally(orders, 'course');
     const results = tally(attempts, 'test');
-    const orderedBooks = tally(physicalOrders, 'book');
     const tests = tally(data.tests, 'course');
     const materials = tally([...data.books, ...data.chapterVideos], 'course');
     const linkedVideos = tally(data.videos, 'course');
@@ -133,7 +125,6 @@ export function registerPublishedRoutes(api, { db, bucket, value, text, byNewest
       chapterVideos: data.chapterVideos.map(withChapter),
       videos: data.videos.map(withCourse),
       resources: data.resources.filter(item => item.kind !== 'free-tests'),
-      physicalBooks: data.physicalBooks.map(item => ({ ...item, orders: orderedBooks(item.id) })),
       schedules: data.schedules.map(item => ({ ...item, startsAt: item.startsAt || item.starts_at,
         createdAt: item.createdAt || item.created_at })),
     });
@@ -149,7 +140,7 @@ export function registerPublishedRoutes(api, { db, bucket, value, text, byNewest
     }
     const ref = collection(type).doc(req.params.id);
     const patch = type === 'resources' ? {} : editors[type](req.body ?? {});
-    if (['courses', 'books', 'physicalBooks'].includes(type) && req.body?.images !== undefined) {
+    if (['courses', 'books'].includes(type) && req.body?.images !== undefined) {
       patch.images = await media.validate(req.body.images);
     }
     await db.runTransaction(async tx => {
@@ -233,10 +224,6 @@ export function registerPublishedRoutes(api, { db, bucket, value, text, byNewest
       if (type === 'courses') {
         if (existing.publicLearning) fail(404, 'Published item not found.');
         tx.update(ref, { archived: true });
-        return true;
-      }
-      if (type === 'physicalBooks' && await has('physicalOrders', 'book')) {
-        tx.update(ref, { active: false });
         return true;
       }
       tx.delete(ref);

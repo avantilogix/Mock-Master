@@ -143,7 +143,7 @@ export const idPart = id => encodeURIComponent(String(id));
 export function friendlyMessage(text) {
   const raw = String(text ?? '').trim();
   const message = !raw || /^(null|undefined)$/i.test(raw) ? '' : raw;
-  if (!message) return 'Something went wrong. Please try again.';
+  if (!message) return 'The payment could not be started. Please try again.';
   if (/failed to fetch|network(?:error|[ -]request[ -]failed)|load failed|net::err_|err_(?:name|internet|connection)|\b(?:type|syntax)error\b|stack trace|api route not found|(?:request|upload|download|response|server|http).{0,30}\(\d{3}\)/i.test(message)) {
     return 'Could not connect. Please check your internet connection and try again.';
   }

@@ -528,7 +528,10 @@ export function showVideo(main, ctx, courseId, videoId, query) {
     const {videos = [], downloadsEnabled} = await protectedGet(ctx, `/courses/${idPart(courseId)}`);
     const video = videos.find(item => String(item.id) === videoId);
     if (!video) throw new Error('This video is not available in the course.');
-    const {url} = await protectedGet(ctx, `/videos/${idPart(videoId)}/link`);
+    const linkResult = await protectedGet(ctx, `/videos/${idPart(videoId)}/link`);
+    const url = typeof linkResult?.url === 'string' && linkResult.url.trim() &&
+      !/^(null|undefined)$/i.test(linkResult.url.trim()) ? linkResult.url : '';
+    if (!url) throw new Error('The video link is unavailable. Please try again later.');
     main.replaceChildren(back(), ...heading(video.title, `${video.subject} · ${video.chapter}`), content);
     const download = downloadsEnabled ? saveControl(ctx, {type: 'course-video', id: String(videoId), courseId,
       title: video.title, videoLink: `/videos/${idPart(videoId)}/link`}) : null;
@@ -538,8 +541,27 @@ export function showVideo(main, ctx, courseId, videoId, query) {
     const player = el('video', {class: 'chapter-video', src: playbackUrl, controls: '', controlslist: 'nodownload',
       preload: 'metadata', playsinline: '', 'aria-label': video.title});
     player.load();
-    player.addEventListener('error', () => say(feedback,
-      'The video could not be opened. Please check your connection and try again.', true));
+    let fallbackAttempted = false;
+    player.addEventListener('error', async () => {
+      if (fallbackAttempted) {
+        say(feedback, 'The video file could not be opened. Try downloading it or check with the administrator.', true);
+        return;
+      }
+      fallbackAttempted = true;
+      try {
+        const response = await fetch(playbackUrl, {credentials: 'omit', cache: 'no-store', redirect: 'follow'});
+        if (!response.ok) {
+          const body = await response.json().catch(() => null);
+          throw new Error(body?.error || `Video request failed (${response.status}).`);
+        }
+        const blob = await response.blob();
+        if (!ctx.current() || !blob.size) throw new Error('The video file is empty or unavailable.');
+        player.src = URL.createObjectURL(blob);
+        player.load();
+      } catch (error) {
+        say(feedback, error.message || 'The video file could not be opened. Please try again later.', true);
+      }
+    });
     content.replaceChildren(el('section', {class: 'panel'},
       download,
       player,

@@ -45,7 +45,16 @@ export function registerSelfDeletion(api, store, {enforceRecentLogin = true} = {
   });
 }
 
-export function registerDeletionAdmin(api, store, {isAdminPhone = () => false} = {}) {
+export function registerDeletionAdmin(api, store, {isAdminPhone = () => false, isAdminAccount = () => false} = {}) {
+  // Permanent removal of an account the admin has already disabled; payment records stay under an anonymous owner.
+  api.delete('/admin/users/:uid', async (req, res) => {
+    const account = await store.accountStatus(req.params.uid);
+    if (!account) fail(404, 'User not found.');
+    if (isAdminAccount(req.params.uid, account.username)) fail(403, 'Administrator accounts cannot be deleted.');
+    if (!account.disabled) fail(409, 'Disable this account before deleting it.');
+    await store.deleteAccount(req.params.uid);
+    res.sendStatus(204);
+  });
   api.get('/admin/deletion-requests', async (_req, res) => res.json(await store.listRequests()));
   api.post('/admin/deletion-requests/:id/complete', async (req, res) => {
     const request = await store.getRequest(req.params.id);
@@ -69,8 +78,7 @@ export function registerDeletionAdmin(api, store, {isAdminPhone = () => false} =
 }
 
 // Records kept after deletion (re-owned by an anonymous id) versus personal data that is erased.
-const SQLITE_KEEP = ['orders', 'ebook_orders', 'physical_orders', 'razorpay_orders', 'razorpay_ebook_orders',
-  'razorpay_physical_orders', 'coupon_redemptions'];
+const SQLITE_KEEP = ['orders', 'ebook_orders', 'razorpay_orders', 'razorpay_ebook_orders', 'coupon_redemptions'];
 const SQLITE_ERASE = ['attempts', 'exam_sessions', 'messages', 'reviews', 'tickets', 'user_schedules',
   'resource_uploads', 'referrals'];
 
@@ -93,6 +101,10 @@ export function sqliteAccountDeletion(db) {
     async findUidByPhone(phone) {
       return one('SELECT uid FROM users WHERE phone=? AND uid NOT LIKE ?', phone, 'deleted-%')?.uid || null;
     },
+    async accountStatus(uid) {
+      const row = isDeletedAccountId(uid) ? null : one('SELECT disabled, username FROM users WHERE uid=?', uid);
+      return row ? {disabled: Boolean(row.disabled), username: row.username || ''} : null;
+    },
     async resolveRequest(id, {status, resolution, by, note}) {
       db.prepare(`UPDATE account_deletion_requests SET status=?, resolution=?, resolution_note=?, resolved_by=?,
         resolved_at=? WHERE id=?`).run(status, resolution, note, by, new Date().toISOString(), id);
@@ -104,8 +116,6 @@ export function sqliteAccountDeletion(db) {
       try {
         db.prepare("INSERT INTO users (uid, phone, name, disabled) VALUES (?, 'deleted', 'Deleted account', 1)").run(anonymous);
         for (const table of SQLITE_KEEP) db.prepare(`UPDATE ${table} SET uid=? WHERE uid=?`).run(anonymous, uid);
-        db.prepare("UPDATE physical_orders SET address='' WHERE uid=?").run(anonymous);
-        db.prepare("UPDATE razorpay_physical_orders SET address='' WHERE uid=?").run(anonymous);
         for (const table of SQLITE_ERASE) db.prepare(`DELETE FROM ${table} WHERE uid=?`).run(uid);
         db.prepare('DELETE FROM users WHERE uid=?').run(uid);
         db.exec('COMMIT');
@@ -117,7 +127,7 @@ export function sqliteAccountDeletion(db) {
   };
 }
 
-const FIRESTORE_KEEP = ['orders', 'ebookOrders', 'physicalOrders', 'razorpayOrders', 'razorpayEbookOrders', 'razorpayPhysicalOrders'];
+const FIRESTORE_KEEP = ['orders', 'ebookOrders', 'razorpayOrders', 'razorpayEbookOrders'];
 const FIRESTORE_ERASE = ['attempts', 'examSessions', 'messages', 'reviews', 'tickets', 'resourceUploads'];
 
 export function firebaseAccountDeletion({db, auth, value}) {
@@ -147,6 +157,10 @@ export function firebaseAccountDeletion({db, auth, value}) {
       const match = await db.collection('users').where('phone', '==', phone).limit(2).get();
       return match.docs.map(doc => doc.id).find(id => !isDeletedAccountId(id)) || null;
     },
+    async accountStatus(uid) {
+      const user = isDeletedAccountId(uid) ? null : value(await db.collection('users').doc(uid).get());
+      return user && !user.deleted ? {disabled: Boolean(user.disabled), username: user.username || ''} : null;
+    },
     async resolveRequest(id, {status, resolution, by, note}) {
       await requests.doc(id).set({status, resolution, resolutionNote: note, resolvedBy: by,
         resolvedAt: new Date().toISOString()}, {merge: true});
@@ -165,8 +179,7 @@ export function firebaseAccountDeletion({db, auth, value}) {
               operations.push(batch => batch.set(redemption.doc(anonymous), old.data()), batch => batch.delete(old.ref));
             }
           }
-          operations.push(batch => batch.update(doc.ref, {uid: anonymous,
-            ...(name === 'physicalOrders' || name === 'razorpayPhysicalOrders' ? {address: ''} : {})}));
+          operations.push(batch => batch.update(doc.ref, {uid: anonymous}));
         }
       }
       for (const name of FIRESTORE_ERASE) {

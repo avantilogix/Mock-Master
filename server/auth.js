@@ -22,6 +22,9 @@ export function firebaseVerifier(projectId) {
     });
     if (payload.firebase?.sign_in_provider !== 'password' || typeof payload.auth_time !== 'number' ||
         payload.auth_time > Date.now() / 1000) throw new Error('Expected password sign-in.');
-    return { uid: payload.sub, phone: payload.phone_number || '', email: payload.email || '', authTime: payload.auth_time };
+    const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+    const suffix = '@accounts.mission-selection.invalid';
+    const username = email.endsWith(suffix) ? email.slice(0, -suffix.length) : '';
+    return { uid: payload.sub, phone: payload.phone_number || '', email, username, authTime: payload.auth_time };
   };
 }

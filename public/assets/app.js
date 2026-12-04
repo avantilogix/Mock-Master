@@ -1,6 +1,6 @@
-import {showCatalog, showContentLibrary, showCourse, showCourseDiscussion, showDashboard, showMyCourses} from './course.js?v=fast-home-v1';
+import {showCatalog, showContentLibrary, showCourse, showCourseDiscussion, showDashboard, showMyCourses} from './course.js?v=users-source-v1';
 import {api, DEVICE_CONFLICT_EVENT, firebaseAuth, releaseDevice} from './services.js';
-import {showSignIn} from './signin.js?v=otp-resend-v1';
+import {PENDING_PROFILE_KEY, showSignIn} from './signin.js?v=signup-prefill-v1';
 import {examPreferenceField, normalizeExamPreferences} from './exam-preferences.js';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {deleteAccountSection, showDeleteAccountPage} from './delete-account.js';
@@ -220,21 +220,27 @@ async function refreshProfile(current) {
   if (current.current()) current.me = me;
 }
 
+// If saving the sign-up form was interrupted, finish it with the details the user already entered.
+async function saveSignupProfile(current) {
+  if (current.me?.profileComplete !== false || current.me.admin) return;
+  let pending;
+  try { pending = JSON.parse(sessionStorage.getItem(PENDING_PROFILE_KEY) || 'null'); } catch { pending = null; }
+  if (!pending || pending.username !== current.me.username) return;
+  const {username, ...fields} = pending;
+  try {
+    await api('/me', {ctx: current, auth: true, method: 'PUT',
+      json: {name: `${fields.firstName} ${fields.lastName}`.trim(), ...fields}});
+    sessionStorage.removeItem(PENDING_PROFILE_KEY);
+    await refreshProfile(current);
+  } catch (error) {
+    console.error('Could not finish saving the sign-up profile:', error);
+  }
+}
+
 async function initializeProfile(current) {
   try {
     await refreshProfile(current);
-    if (!current.me?.name && current.user.displayName) {
-      await api('/me', {ctx: current, auth: true, method: 'PUT', json: {name: current.user.displayName}});
-      if (current.current()) current.me.name = current.user.displayName;
-    }
-    let localExams = [];
-    try { localExams = JSON.parse(localStorage.getItem('missionExams') || '[]'); }
-    catch { localExams = normalizeExamPreferences(localStorage.getItem('missionExam')); }
-    localExams = normalizeExamPreferences(localExams);
-    if (localExams.length && JSON.stringify(current.me?.examPreferences || []) !== JSON.stringify(localExams)) {
-      const result = await api('/me', {ctx: current, auth: true, method: 'PUT', json: {examPreferences: localExams}});
-      if (current.current()) current.me.examPreferences = result?.examPreferences || localExams;
-    }
+    await saveSignupProfile(current);
   } catch (error) {
     if (error.code === 'account-disabled' && current.current()) {
       try {
@@ -348,14 +354,21 @@ function showProfile(ctx, socialFooter) {
     return {first: parts.shift() || '', last: parts.join(' ')};
   };
   const initialName = splitName();
+  const profileRequired = session.me.profileComplete === false && !session.me.admin;
   const firstName = el('input', {required: '', autocomplete: 'given-name', maxlength: '50', value: initialName.first});
   const lastName = el('input', {required: '', autocomplete: 'family-name', maxlength: '50', value: initialName.last});
   const username = el('input', {type: 'text', autocomplete: 'username', readonly: '',
     value: typeof session.me.username === 'string' &&
       !['', 'null', 'undefined'].includes(session.me.username.trim().toLowerCase()) ?
       session.me.username.trim() : ''});
-  const mobile = el('input', {type: 'tel', autocomplete: 'tel', readonly: '', value: session.me.mobile || ''});
-  const email = el('input', {type: 'email', autocomplete: 'email', readonly: '', value: session.me.email || ''});
+  const mobile = el('input', {type: 'tel', autocomplete: 'tel', inputmode: 'numeric', maxlength: '11',
+    required: '', value: session.me.mobile || ''});
+  mobile.addEventListener('input', () => {
+    const digits = mobile.value.replace(/\D/g, '').slice(0, 10);
+    mobile.value = digits.length > 5 ? `${digits.slice(0, 5)} ${digits.slice(5)}` : digits;
+  });
+  const email = el('input', {type: 'email', autocomplete: 'email', required: '', maxlength: '254',
+    value: session.me.email || ''});
   const exams = examPreferenceField(session.me.examPreferences || session.me.examPreference);
   const save = button('Save Profile', null, 'submit');
   const cancel = button('Cancel', 'secondary');
@@ -398,6 +411,7 @@ function showProfile(ctx, socialFooter) {
     const cancelName = splitName();
     firstName.value = cancelName.first;
     lastName.value = cancelName.last;
+    mobile.value = session.me.mobile || '';
     email.value = session.me.email || '';
     exams.set(session.me.examPreferences || session.me.examPreference);
     accountEditor.hidden = true;
@@ -407,19 +421,27 @@ function showProfile(ctx, socialFooter) {
     const name = `${textValue(firstName, 'First name')} ${textValue(lastName, 'Last name')}`.trim();
     const selectedExams = exams.value();
     if (!selectedExams.length) throw new Error('Choose at least one target exam.');
+    const digits = mobile.value.replace(/\D/g, '');
+    if (!/^[6-9]\d{9}$/.test(digits)) throw new Error('Enter a valid 10-digit mobile number.');
+    if (!email.value.trim()) throw new Error('Enter an email address.');
     const result = await api('/me', {ctx, auth: true, method: 'PUT',
       json: {name, firstName: textValue(firstName, 'First name'), lastName: textValue(lastName, 'Last name'),
-        examPreferences: selectedExams}});
+        mobile: digits, email: email.value.trim().toLowerCase(), examPreferences: selectedExams}});
     session.me.name = typeof result?.name === 'string' ? result.name : name;
     session.me.firstName = typeof result?.firstName === 'string' ? result.firstName : textValue(firstName, 'First name');
     session.me.lastName = typeof result?.lastName === 'string' ? result.lastName : textValue(lastName, 'Last name');
-    session.me.email = result.email;
+    session.me.email = typeof result?.email === 'string' && result.email &&
+      !result.email.endsWith('@accounts.mission-selection.invalid') ? result.email : '';
+    session.me.mobile = typeof result?.mobile === 'string' ? result.mobile : digits;
     session.me.examPreferences = Array.isArray(result?.examPreferences) ? result.examPreferences : selectedExams;
-    localStorage.setItem('missionExams', JSON.stringify(session.me.examPreferences));
-    localStorage.removeItem('missionExam');
     say(feedback, 'Profile saved.');
     showSavedName();
     accountEditor.hidden = true;
+    if (profileRequired) {
+      session.me.profileComplete = true;
+      session.me.missingFields = [];
+      location.hash = '#home';
+    }
   }, 'Saving name…');
   const profileAction = (iconName, title, description, href) => {
     const row = link('', href, 'profile-menu-row');
@@ -507,6 +529,16 @@ function showProfile(ctx, socialFooter) {
   accountEditor.replaceChildren(form);
   showSavedName();
   accountEditor.hidden = true;
+  if (profileRequired) {
+    refreshProfile(session).then(() => {
+      if (session?.me?.profileComplete !== false) render();
+    }).catch(() => {});
+    accountEditor.hidden = false;
+    accountSummary.querySelector('.icon-button')?.setAttribute('hidden', '');
+    cancel.hidden = true;
+    account.prepend(el('p', {class: 'status error', role: 'alert'},
+      'Complete your profile to continue. First name, last name, mobile number, email and at least one target exam are required.'));
+  }
 }
 
 function receiptList(ctx) {
@@ -649,6 +681,11 @@ function render(focus = false) {
     history.replaceState(null, '', `#signin?${new URLSearchParams({next})}`);
     parsed = route();
   }
+  if (session && !session.pending && session.me?.profileComplete === false && !session.me.admin &&
+      !['profile', 'delete-account'].includes(parsed.page)) {
+    history.replaceState(null, '', '#profile');
+    parsed = route();
+  }
   activeHash = location.hash;
   view?.abort();
   view = new AbortController();
@@ -688,7 +725,7 @@ function render(focus = false) {
   const [courseId, itemId] = parsed.args;
 
   switch (parsed.page) {
-    case 'home': showDashboard(main, ctx, current?.me, current?.user?.displayName); break;
+    case 'home': showDashboard(main, ctx, current?.me); break;
     case 'catalog': showCatalog(main, ctx, current?.me); break;
     case 'my-courses': showMyCourses(main, ctx, current?.me, {signInLink}); break;
     case 'test-series':
@@ -809,7 +846,7 @@ function render(focus = false) {
     case 'video':
       if (!current) needSignIn();
       else loadPage(ctx, () => import('./study.js?v=polished-learning-ui-v1'), module => {
-        if (parsed.page === 'test') module.showTest(main, ctx, courseId, itemId, current.user.phoneNumber, parsed.query);
+        if (parsed.page === 'test') module.showTest(main, ctx, courseId, itemId, current.me?.phone || '', parsed.query);
         else if (parsed.page === 'leaderboard') module.showLeaderboard(main, ctx, courseId, itemId);
         else if (parsed.page === 'book') module.showBook(main, ctx, courseId, itemId, parsed.query);
         else module.showVideo(main, ctx, courseId, itemId, parsed.query);
@@ -831,8 +868,10 @@ function render(focus = false) {
           el('div', {class: 'actions'}, refresh,
             iconAction(link('', '#catalog', 'button secondary icon-button'), 'back', 'Back to Missions')), feedback);
       }
-      else loadPage(ctx, () => import('./admin.js?v=compact-free-material-v1'), module =>
-        module.showAdmin(main, ctx, parsed.page === 'admin-publish-test' ? {courseId, folderId: itemId} : null));
+      else loadPage(ctx, () => import('./admin.js?v=users-ui-v1'), module =>
+        module.showAdmin(main, ctx,
+          parsed.page === 'admin-publish-test' ? {courseId, folderId: itemId} : null,
+          parsed.query));
       break;
     case 'admin-course':
       if (!current) needSignIn();

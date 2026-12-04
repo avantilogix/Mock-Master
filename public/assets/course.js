@@ -186,7 +186,7 @@ function courseCard(course, index, me, ctx, myCourse = false) {
   return card;
 }
 
-export function showDashboard(main, ctx, me, userDisplayName) {
+export function showDashboard(main, ctx, me) {
   const courses = el('div', {class: 'grid'});
   const discovery = el('div', {class: 'home-discovery'});
   const bannerFeedback = status();
@@ -219,7 +219,7 @@ export function showDashboard(main, ctx, me, userDisplayName) {
   bannerRetry.addEventListener('click', refreshBanners);
   window.addEventListener('focus', refreshBanners, {signal: ctx.signal});
   document.addEventListener('visibilitychange', refreshBanners, {signal: ctx.signal});
-  const displayName = me?.name?.trim() || me?.displayName?.trim() || userDisplayName?.trim();
+  const displayName = me?.name?.trim();
   main.append(
     el('section', {class: 'home-greeting'}, el('h1', {}, `Hello, ${displayName || 'learner'}`)),
     discovery, bannerNotice,
@@ -1343,7 +1343,7 @@ function showManualPayment(target, ctx, session, course, path, action) {
       }
       showManualPayment(target, ctx, session, course, path, action);
     }, 'Completing purchase…');
-    target.replaceChildren(el('div', {class: 'manual-payment'},
+    target.replaceChildren(...[
       order?.status === 'rejected' ? el('div', {class: 'rejection', role: 'alert'},
         el('strong', {}, 'Previous payment not approved'),
         el('p', {}, order.reviewNote || 'Please choose a payment method below.')) : null,
@@ -1352,7 +1352,7 @@ function showManualPayment(target, ctx, session, course, path, action) {
         el('h2', {}, 'Payment summary'), breakdown, amountMessage),
       couponPanel,
       form,
-      onlinePanel));
+      onlinePanel].filter(child => child !== null && child !== undefined));
     syncOnlinePayment();
     await refreshQuote('');
   });

@@ -50,7 +50,6 @@ test('Firebase deletion erases personal records, re-owns payments, removes the l
   data.set('referrals/u1', {code: 'MSX'});
   data.set('orders/o1', {uid: 'u1', amount: 100, couponCode: 'SAVE', transactionRef: 'UPI1'});
   data.set('coupons/SAVE/redemptions/u1', {orderId: 'o1'});
-  data.set('physicalOrders/p1', {uid: 'u1', address: '1 Road', amount: 50});
   data.set('ebookOrders/e1', {uid: 'u1', amount: 70});
   data.set('attempts/a1', {uid: 'u1', test: 't'});
   data.set('attemptReviews/a1', {questions: []});
@@ -70,7 +69,6 @@ test('Firebase deletion erases personal records, re-owns payments, removes the l
   assert.equal(isDeletedAccountId(owner), true);
   assert.equal(data.get('orders/o1').transactionRef, 'UPI1');
   assert.equal(data.get(`coupons/SAVE/redemptions/${owner}`).orderId, 'o1');
-  assert.deepEqual({...data.get('physicalOrders/p1')}, {uid: owner, address: '', amount: 50});
   assert.equal(data.get('ebookOrders/e1').uid, owner);
   assert.equal(data.get(`users/${owner}`).deleted, true);
   assert.deepEqual(deleted, ['u1']);

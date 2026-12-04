@@ -2,11 +2,6 @@ import { DatabaseSync } from 'node:sqlite';
 
 export function openDatabase(path) {
   const db = new DatabaseSync(path);
-  const tableNames = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
-  if (tableNames.has('students')) {
-    db.exec('PRAGMA foreign_keys=OFF');
-    db.exec('DROP TABLE IF EXISTS students');
-  }
   db.exec(`
     PRAGMA foreign_keys=ON;
     PRAGMA journal_mode=WAL;
@@ -74,16 +69,6 @@ export function openDatabase(path) {
       id TEXT PRIMARY KEY, title TEXT NOT NULL, day TEXT NOT NULL, starts_at TEXT NOT NULL,
       duration TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS physical_books (
-      id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL, price INTEGER NOT NULL,
-      stock INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS physical_orders (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, book TEXT NOT NULL REFERENCES physical_books,
-      quantity INTEGER NOT NULL, amount INTEGER NOT NULL, transaction_ref TEXT NOT NULL, address TEXT NOT NULL,
-      status TEXT NOT NULL, review_note TEXT NOT NULL DEFAULT '', tracking TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-    ) STRICT;
     CREATE TABLE IF NOT EXISTS referrals (
       uid TEXT PRIMARY KEY REFERENCES users, code TEXT NOT NULL UNIQUE, referred_by TEXT NOT NULL DEFAULT '',
       credits INTEGER NOT NULL DEFAULT 0
@@ -109,11 +94,6 @@ export function openDatabase(path) {
       id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, ebook TEXT NOT NULL REFERENCES ebooks,
       amount INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'created', payment_id TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS razorpay_physical_orders (
-      id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users, book TEXT NOT NULL REFERENCES physical_books,
-      quantity INTEGER NOT NULL, amount INTEGER NOT NULL, address TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'created', payment_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS videos (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
@@ -193,11 +173,18 @@ export function openDatabase(path) {
     const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     if (!columns.has('created_at')) db.exec(`ALTER TABLE ${table} ADD COLUMN created_at TEXT NOT NULL DEFAULT ''`);
   }
+  db.exec(`DROP TABLE IF EXISTS razorpay_physical_orders;
+    DROP TABLE IF EXISTS physical_orders;
+    DROP TABLE IF EXISTS physical_books;`);
   const orderColumns = new Set(db.prepare('PRAGMA table_info(orders)').all().map(column => column.name));
   if (!orderColumns.has('coupon_code')) db.exec("ALTER TABLE orders ADD COLUMN coupon_code TEXT NOT NULL DEFAULT ''");
   if (!orderColumns.has('discount_amount')) db.exec('ALTER TABLE orders ADD COLUMN discount_amount INTEGER NOT NULL DEFAULT 0');
   if (!orderColumns.has('credits_used')) db.exec('ALTER TABLE orders ADD COLUMN credits_used INTEGER NOT NULL DEFAULT 0');
   if (!orderColumns.has('original_amount')) db.exec('ALTER TABLE orders ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
+  const ebookOrderColumns = new Set(db.prepare('PRAGMA table_info(razorpay_ebook_orders)').all().map(column => column.name));
+  if (!ebookOrderColumns.has('original_amount')) db.exec('ALTER TABLE razorpay_ebook_orders ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
+  if (!ebookOrderColumns.has('coupon_code')) db.exec("ALTER TABLE razorpay_ebook_orders ADD COLUMN coupon_code TEXT NOT NULL DEFAULT ''");
+  if (!ebookOrderColumns.has('discount_amount')) db.exec('ALTER TABLE razorpay_ebook_orders ADD COLUMN discount_amount INTEGER NOT NULL DEFAULT 0');
   const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
   if (!userColumns.has('disabled')) db.exec("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0");
   for (const column of ['device_id', 'device_seen_at', 'device_name']) {
@@ -249,7 +236,10 @@ export function openDatabase(path) {
   if (!userColumns.has('mobile')) db.exec("ALTER TABLE users ADD COLUMN mobile TEXT NOT NULL DEFAULT ''");
   if (!userColumns.has('first_name')) db.exec("ALTER TABLE users ADD COLUMN first_name TEXT NOT NULL DEFAULT ''");
   if (!userColumns.has('last_name')) db.exec("ALTER TABLE users ADD COLUMN last_name TEXT NOT NULL DEFAULT ''");
+  if (!userColumns.has('welcome_sent_at')) db.exec("ALTER TABLE users ADD COLUMN welcome_sent_at TEXT NOT NULL DEFAULT ''");
   db.exec(`UPDATE users SET name='' WHERE lower(trim(COALESCE(name,''))) IN ('null','undefined');
+    UPDATE users SET mobile=substr(phone, 4) WHERE mobile='' AND phone GLOB '+91[6-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]';
+    UPDATE users SET phone='+91' || mobile WHERE mobile GLOB '[6-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' AND phone<>'+91' || mobile;
     UPDATE users SET first_name='' WHERE lower(trim(COALESCE(first_name,''))) IN ('null','undefined');
     UPDATE users SET last_name='' WHERE lower(trim(COALESCE(last_name,''))) IN ('null','undefined');
     UPDATE users SET email='' WHERE lower(trim(COALESCE(email,''))) IN ('null','undefined');

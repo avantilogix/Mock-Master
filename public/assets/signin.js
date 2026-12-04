@@ -5,17 +5,30 @@ import {api} from './services.js';
 
 const usernameEmail = username => `${username.toLowerCase()}@accounts.mission-selection.invalid`;
 const USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/;
+export const PENDING_PROFILE_KEY = 'missionSignupProfile';
 
 export function authError(error) {
   const messages = {
     'auth/email-already-in-use': 'That email or username is already registered.',
     'auth/weak-password': 'Choose a password with at least 8 characters.',
     'auth/invalid-credential': 'The username or password is incorrect.',
+    'auth/invalid-login-credentials': 'The username or password is incorrect.',
+    'auth/invalid-password': 'The username or password is incorrect.',
+    'auth/wrong-password': 'The username or password is incorrect.',
+    'auth/user-not-found': 'The username or password is incorrect.',
     'auth/user-disabled': 'This account is disabled. Contact support.',
     'auth/network-request-failed': 'Check your connection and try again.',
     'auth/too-many-requests': 'Too many attempts. Wait a while and try again.',
+    'device-in-use': 'Already logged in another device.',
+    'device-required': 'Please sign in again on this device.',
+    'account-disabled': 'This account is disabled. Contact support.',
   };
-  return new Error(messages[error.code] || 'Could not complete the request. Please try again.');
+  if (error?.code && messages[error.code]) return new Error(messages[error.code]);
+  const detail = typeof error?.message === 'string' && error.message.trim() &&
+    !/^(null|undefined)$/i.test(error.message.trim()) &&
+    !/\b(Firebase|auth\/|accounts:|identitytoolkit|signInWithPassword)\b/i.test(error.message) ?
+    error.message.trim() : '';
+  return new Error(detail || 'Could not complete the request. Please try again.');
 }
 
 export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow = {}) {
@@ -65,7 +78,7 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
       el('div', {class: 'actions auth-alternatives'}, forgot, signUp),
       feedback);
     section.replaceChildren(form);
-    if (message) say(feedback, message, true);
+    if (message) say(feedback, message, false);
     if (focus) (remembered ? password : username).focus();
     forgot.addEventListener('click', () => showForgotPassword());
     signUp.addEventListener('click', () => showSignUp());
@@ -115,14 +128,18 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
     back.addEventListener('click', () => showLogin(true));
     firstName.focus();
     bindForm(form, submit, feedback, async () => {
+      if (!firstName.value.trim()) throw new Error('Enter your first name.');
+      if (!lastName.value.trim()) throw new Error('Enter your last name.');
       if (!/^[6-9]\d{9}$/.test(mobile.value.replace(/\D/g, ''))) throw new Error('Enter a 10-digit Indian mobile number.');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())) throw new Error('Enter a valid email address.');
       if (!USERNAME_PATTERN.test(username.value.trim())) throw new Error('Use 3–30 letters, numbers, dots, underscores, or hyphens for your username.');
       if (password.value !== confirm.value) throw new Error('The passwords do not match.');
       const selectedExams = exams.value();
       if (!selectedExams.length) throw new Error('Choose at least one target exam.');
       await requireLoginConnection();
       const result = await api('/auth/email-otp/send', {ctx, method: 'POST',
-        json: {email: email.value.trim().toLowerCase(), purpose: 'signup', username: username.value.trim().toLowerCase()}});
+        json: {email: email.value.trim().toLowerCase(), purpose: 'signup', username: username.value.trim().toLowerCase(),
+          firstName: firstName.value.trim()}});
       showOtp('signup', result.challengeId, {
         firstName: firstName.value.trim(), lastName: lastName.value.trim(),
         mobile: mobile.value.replace(/\D/g, ''), email: email.value.trim().toLowerCase(),
@@ -169,21 +186,31 @@ export function showSignIn(main, ctx, firebase, startAuth, initState, authFlow =
       await requireLoginConnection();
       await api('/auth/email-otp/verify', {ctx, method: 'POST', json: {challengeId, code: code.value}});
       if (mode === 'signup') {
+        authFlow.begin?.();
+        const profile = {firstName: account.firstName, lastName: account.lastName, mobile: account.mobile,
+          email: account.email, username: account.username, examPreferences: account.examPreferences};
+        let created;
         try {
-          const result = await sdk.createUserWithEmailAndPassword(auth, usernameEmail(account.username), account.password);
-          await sdk.updateProfile(result.user, {displayName: `${account.firstName} ${account.lastName}`.trim()});
-          await api('/me', {ctx: {...ctx, user: result.user}, auth: true, method: 'PUT',
-            json: {name: `${account.firstName} ${account.lastName}`.trim(), email: account.email,
-              firstName: account.firstName, lastName: account.lastName,
-              mobile: account.mobile, username: account.username,
-              examPreferences: account.examPreferences}});
-          authFlow.complete?.(result.user);
+          created = await sdk.createUserWithEmailAndPassword(auth, usernameEmail(account.username), account.password);
         } catch (error) {
+          authFlow.cancel?.();
           if (error.code === 'auth/email-already-in-use') {
             throw new Error('This username or email could not be registered again. Please edit the details or use Forgot Password.');
           }
           throw authError(error);
         }
+        // Kept until the profile is saved, so the app can finish saving it if this request is interrupted.
+        sessionStorage.setItem(PENDING_PROFILE_KEY, JSON.stringify(profile));
+        try {
+          const fullName = `${account.firstName} ${account.lastName}`.trim();
+          await sdk.updateProfile(created.user, {displayName: fullName});
+          await api('/me', {ctx: {...ctx, user: created.user}, auth: true, method: 'PUT',
+            json: {name: fullName, ...profile}});
+          sessionStorage.removeItem(PENDING_PROFILE_KEY);
+        } catch (error) {
+          console.error('Sign-up profile save will be retried:', error);
+        }
+        authFlow.complete?.(created.user);
       } else {
         showResetPassword(challengeId, account);
       }

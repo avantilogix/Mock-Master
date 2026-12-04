@@ -41,7 +41,7 @@ export function courseAnalyticsPanel(ctx) {
       if (!ctx.current() || current !== version) return;
       const summary = result.summary;
       const cards = el('div', {class: 'grid'}, ...[
-        ['Course Name', result.course.title], ['Total Users Purchased', String(summary.students)],
+        ['Course Name', result.course.title], ['Total Users Purchased', String(summary.users)],
         ['Total Successful Purchases', String(summary.successfulPurchases)], ['Total Revenue', money(summary.grossRevenue)],
         ['Average Revenue Per Purchase', money(summary.averageRevenue)],
       ].map(([label, value]) => el('article', {class: 'panel'}, el('h3', {}, label), el('strong', {}, value))));

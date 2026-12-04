@@ -32,6 +32,8 @@ body:not(.app-starting) .app-splash { display: none; }
   min-height: 5rem; padding-top: max(.55rem, env(safe-area-inset-top)); padding-bottom: .55rem;
 }
 .brand { display: inline-flex; gap: .7rem; align-items: center; color: white; font-weight: 850; font-size: 1.12rem; letter-spacing: -.02em; text-decoration: none; }
+.brand { min-width: 0; }
+.brand > span { min-width: 0; white-space: nowrap; }
 .brand small { display: block; color: #a9c9c0; font-size: .68rem; font-weight: 650; letter-spacing: .015em; margin-top: -.1rem; }
 .brand-mark { display: block; flex: none; width: 3.5rem; height: 3.5rem; object-fit: contain; box-shadow: 0 0 0 1px rgba(255,255,255,.35); }
 .site-header a { color: white; text-decoration: none; }
@@ -547,28 +549,8 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 .referral-hero .muted { color: #e4ddff; }
 .referral-hero button { margin-top: .2rem; color: var(--navy); background: white; }
 .referral-apply { max-width: 32rem; }
-.physical-book { align-items: stretch; }
 .book-cover { display: grid; place-items: center; min-height: 9rem; margin: -1.5rem -1.5rem 1rem; color: white; background: linear-gradient(145deg, #4431a8, #b94fc8); font-size: 1.4rem; font-weight: 900; letter-spacing: .2em; }
-.physical-book details { margin-top: .8rem; }
-.shipping-order summary { cursor: pointer; color: var(--accent-dark); font-weight: 800; }
-.shipping-order form { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 .order-qr { display: block; width: min(100%, 14rem); margin: .5rem auto; border-radius: .75rem; background: white; }
-.physical-order { display: grid; grid-template-columns: 1fr auto; gap: .25rem .75rem; }
-.physical-order p { grid-column: 1 / -1; margin: .1rem 0; }
-.student-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .7rem; margin: .65rem 0; padding: .85rem; border: 1px solid #d9e8f6; border-radius: 1rem; background: linear-gradient(145deg, #fff, #f3f9ff); box-shadow: 0 6px 18px rgba(26, 79, 128, .06); }
-.student-control p { margin: .1rem 0; }
-.student-control-details { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .55rem; min-width: 0; }
-.student-control-details > strong { overflow-wrap: anywhere; }
-.student-control-details > p { flex-basis: 100%; }
-.student-state { padding: .16rem .48rem; border-radius: 999px; color: #16784e; background: #e3f7ed; font-size: .68rem; font-weight: 750; }
-.student-state.is-disabled { color: #a82b36; background: #fff0f1; }
-.student-control .student-action { display: inline-flex; align-items: center; justify-self: end; gap: .4rem; min-height: 2.55rem; padding: .5rem .7rem; border-radius: .8rem; font-size: .82rem; font-weight: 750; white-space: nowrap; }
-.student-control .student-action.student-disable { color: #a82b36; border-color: #efc0c5; background: linear-gradient(145deg, #fff, #fff1f2); box-shadow: 0 3px 9px rgba(168, 43, 54, .08); }
-.student-control .student-action.student-disable:hover { color: #8f1f2b; border-color: #dc9ca4; background: #ffe7e9; }
-.student-control .student-action.student-reactivate { color: #16784e; border-color: #b7dfca; background: linear-gradient(145deg, #fff, #eefaf3); }
-.student-control .student-action.student-reactivate:hover { color: #105f3d; border-color: #8cc9a8; background: #e3f7ed; }
-.student-action .line-icon { width: 1.05rem; height: 1.05rem; flex: none; }
-.student-control > .status { grid-column: 1 / -1; margin: 0; }
 .group-list { display: grid; gap: .8rem; }
 .group-card { display: grid; grid-template-columns: auto 1fr auto; gap: .8rem; align-items: center; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; color: var(--ink); background: white; text-decoration: none; }
 .group-avatar { display: grid; place-items: center; width: 3.2rem; height: 3.2rem; border-radius: 1rem; color: var(--navy); background: var(--sun); font-size: 1.25rem; font-weight: 900; }
@@ -720,6 +702,9 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 @media (max-width: 700px) {
   body { padding-bottom: 5.2rem; }
   .shell { width: min(100% - 1.25rem, 76rem); }
+  .header-inner { gap: .5rem; }
+  .brand { max-width: calc(100vw - 11.5rem); }
+  .brand > span { overflow: hidden; text-overflow: ellipsis; }
   .profile-menu-grid { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
   .profile-edit-grid { grid-template-columns: minmax(0, 1fr); }
   .course-buy-bar {
@@ -859,9 +844,8 @@ fieldset { margin: 0; min-width: 0; border-radius: .7rem; }
 .cover-controls button { min-width: 44px; min-height: 44px; padding: .2rem .65rem; font-size: 1.25rem; }
 .cover-position { min-width: 3rem; text-align: center; font-weight: 700; }
 .course-detail-media, .reader-gallery { max-width: 42rem; margin: 0 auto 1rem; }
-.physical-gallery { margin-bottom: 1rem; }
 .book-gallery { max-width: 22rem; }
-.book-gallery .cover-photo, .physical-gallery .cover-photo { aspect-ratio: 4 / 3; }
+.book-gallery .cover-photo { aspect-ratio: 4 / 3; }
 .chapter-book { min-width: 0; }
 .cover-selection { overflow-wrap: anywhere; }
 .admin-jump .chip, .manage-tabs .tab { min-height: 44px; }
@@ -959,7 +943,6 @@ button[hidden] { display: none; }
 .ebook-upload-actions { display: flex; justify-content: flex-start; }
 .ebook-publish-button { min-width: min(100%, 12rem); }
 .payment-qr-preview { display: block; width: min(16rem, 100%); max-height: 16rem; object-fit: contain; }
-.student-control > div { min-width: 0; }
 .exam-counters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; margin-bottom: .7rem; }
 .exam-counters span { display: grid; gap: .05rem; padding: .45rem .25rem; border-radius: .65rem; color: var(--muted); background: var(--bg); text-align: center; font-size: .68rem; }
 .exam-counters strong { color: var(--accent-dark); font-size: 1.05rem; }

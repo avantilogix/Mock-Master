@@ -466,24 +466,6 @@ test.skip('legacy admin approval grants only the confirmed student access to the
   });
   assert.equal(schedule.status, 201);
   assert.equal((await (await request('/timetable', 'buyer')).json()).length, 1);
-  const physicalBook = await request('/admin/physical-books', 'admin', 'POST', {
-    title: 'Printed Guide', description: 'Practice workbook', price: 9900, stock: 10,
-  });
-  assert.equal(physicalBook.status, 201);
-  const physicalBookId = (await physicalBook.json()).id;
-  const address = { fullName: 'A Student', phone: '9000000001', line1: '1 Main Road', city: 'Mumbai', state: 'Maharashtra', pin: '400001' };
-  assert.equal((await request('/physical-orders', 'buyer', 'POST',
-    { bookId: physicalBookId, quantity: 1, reference: 'UPI123BOOK', address })).status, 410);
-  assert.equal((await request('/physical-orders/razorpay-order', 'buyer', 'POST',
-    { bookId: physicalBookId, quantity: 1, address })).status, 503);
-  // Paid orders are created by the Razorpay verification; fulfilment is then managed by the admin.
-  const physicalOrderId = 'physical-order-1';
-  db.prepare(`INSERT INTO physical_orders VALUES (?, 'buyer', ?, 1, 9900, 'pay_test', 'A Student', 'pending', '', '', ?, ?)`)
-    .run(physicalOrderId, physicalBookId, new Date().toISOString(), new Date().toISOString());
-  assert.equal((await (await request('/physical-orders', 'buyer')).json()).length, 1);
-  assert.equal((await request(`/admin/physical-orders/${physicalOrderId}/status`, 'admin', 'POST', {
-    status: 'approved', note: 'Payment confirmed',
-  })).status, 204);
   assert.equal((await request(`${path}/messages`, 'buyer', 'POST', { text: 'Hello' })).status, 204);
   assert.equal((await request(`${path}/reviews`, 'buyer', 'PUT', { rating: 5, text: 'Helpful' })).status, 204);
   assert.deepEqual(await (await request(`${path}/reviews`)).json(), [{ name: 'Student', rating: 5, text: 'Helpful' }]);
@@ -790,9 +772,9 @@ test('Current Affairs publishes completed media, protects viewing and enforces d
   assert.equal(updatedPyq.downloadsEnabled, false);
 });
 
-function jsonServer(t, users) {
+function jsonServer(t, users, options = {}) {
   const db = openDatabase(':memory:');
-  const server = createApp({ db, verifyToken: async token => users.get(token), adminUids: ['admin'] }).listen(0, '127.0.0.1');
+  const server = createApp({ db, verifyToken: async token => users.get(token), adminUids: ['admin'], ...options }).listen(0, '127.0.0.1');
   t.after(() => new Promise(resolve => server.close(() => { db.close(); resolve(); })));
   const request = async (path, user, method = 'GET', body) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
@@ -1077,18 +1059,28 @@ test('practice tests allow repeated attempts without a live attempt limit', asyn
   assert.equal(test.limited, false);
 });
 
-test('configured phone numbers retain admin access across Firebase UID changes', async t => {
+test('only the two Super Admin usernames receive admin access', async t => {
   const db = openDatabase(':memory:');
-  const users = new Map([['phone-admin', {uid: 'new-firebase-uid', phone: '+919131463747'}]]);
-  const server = createApp({db, verifyToken: async token => users.get(token),
-    adminPhones: ['+919131463747']}).listen(0, '127.0.0.1');
+  const users = new Map([
+    ['admin-login', {uid: 'admin-uid', phone: '', username: 'admin'}],
+    ['khilraj-login', {uid: 'khilraj-uid', phone: '', username: 'khilraj'}],
+    ['ordinary-login', {uid: 'ordinary-uid', phone: '+919131463747', username: 'ordinary'}],
+  ]);
+  const server = createApp({db, verifyToken: async token => users.get(token)}).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(() => { db.close(); resolve(); })));
-  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/me`, {
-    headers: {Authorization: ['Bearer', 'phone-admin'].join(' ')},
+  for (const token of ['admin-login', 'khilraj-login']) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/me`, {
+      headers: {Authorization: ['Bearer', token].join(' ')},
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).admin, true);
+  }
+  const ordinary = await fetch(`http://127.0.0.1:${server.address().port}/api/me`, {
+    headers: {Authorization: ['Bearer', 'ordinary-login'].join(' ')},
   });
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).admin, true);
+  assert.equal(ordinary.status, 200);
+  assert.equal((await ordinary.json()).admin, false);
 });
 
 test('profile stores and returns multiple validated target exams', async t => {
@@ -1101,6 +1093,32 @@ test('profile stores and returns multiple validated target exams', async t => {
   assert.deepEqual(saved.body.examPreferences, selected);
   assert.deepEqual((await request('/me', 'student')).body.examPreferences, selected);
   assert.equal((await request('/me', 'student', 'PUT', {examPreferences: ['Invalid Exam']})).status, 422);
+});
+
+test('accounts must have first name, last name, mobile and email before using the app', async t => {
+  const users = new Map([['solanki', { uid: 'solanki', phone: '', username: 'solanki' }]]);
+  const { server, request } = jsonServer(t, users, { requireProfile: true });
+  await once(server, 'listening');
+
+  const me = await request('/me', 'solanki');
+  assert.equal(me.status, 200);
+  assert.equal(me.body.profileComplete, false);
+  assert.deepEqual(me.body.missingFields, ['firstName', 'lastName', 'mobile', 'email']);
+  const blocked = await request('/my-courses', 'solanki');
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.body.code, 'profile-incomplete');
+
+  const partial = await request('/me', 'solanki', 'PUT', { firstName: 'Asha', lastName: 'Solanki', mobile: '9000000042' });
+  assert.equal(partial.status, 422);
+  assert.deepEqual(partial.body.missing, ['email']);
+
+  const saved = await request('/me', 'solanki', 'PUT', {
+    firstName: 'Asha', lastName: 'Solanki', mobile: '9000000042', email: 'asha@example.com',
+    examPreferences: ['CCE'],
+  });
+  assert.equal(saved.status, 200);
+  assert.equal((await request('/me', 'solanki')).body.profileComplete, true);
+  assert.equal((await request('/my-courses', 'solanki')).status, 200);
 });
 
 test('live leaderboard is private, rank ordered, and locked until expiry', async t => {

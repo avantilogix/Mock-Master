@@ -2317,7 +2317,7 @@ test('course payment approval controls every course resource after refresh and s
   }
   const link = await (await request.get(`/api/videos/${videoId}/link`, {headers: buyer})).json();
   expect((await request.get(link.url)).status()).toBe(200);
-  const studentStatus = `/api/admin/students/dummy-91${phone}/status`;
+  const studentStatus = `/api/admin/users/dummy-91${phone}/status`;
   expect((await request.post(studentStatus, {headers: admin, data: {disabled: true}})).status()).toBe(204);
   expect((await request.get(coursePath, {headers: buyer})).status()).toBe(403);
   expect((await request.get(link.url)).status()).toBe(403);

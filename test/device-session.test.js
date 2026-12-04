@@ -49,7 +49,7 @@ test('a second device is refused with a clear message until the first signs out'
   const blocked = await request('/me', 'student', {device: B});
   assert.equal(blocked.status, 403);
   assert.deepEqual(await blocked.json(), {error: DEVICE_IN_USE_MESSAGE, code: 'device-in-use'});
-  assert.match(DEVICE_IN_USE_MESSAGE, /already logged in on another device/);
+  assert.equal(DEVICE_IN_USE_MESSAGE, 'Already logged in another device.');
 
   // Requests that cannot identify a device are refused while one is active.
   const unknown = await request('/me', 'student');

@@ -260,9 +260,13 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
         await load();
         say(feedback, 'Item moved.');
       }, 'Moving item…'));
+      const editItem = iconAction(button('', 'secondary'), 'edit', `Edit ${item.title}`);
+      editItem.addEventListener('click', () => {
+        location.hash = `#admin?${new URLSearchParams({editKind: item.type === 'book' ? 'books' : item.type === 'video' ? 'chapterVideos' : 'tests', editId: item.id})}`;
+      });
       return el('article', {class: 'workspace-item'},
         el('div', {}, el('strong', {}, item.title), el('span', {class: 'badge'}, item.type)),
-        el('div', {class: 'actions'}, destination, move));
+        el('div', {class: 'actions'}, destination, editItem, move));
     });
     const itemSection = el('section', {class: 'panel folder-manager'},
       el('h2', {}, activeKind === 'content' ? 'Course Content' : 'Mock Tests'),

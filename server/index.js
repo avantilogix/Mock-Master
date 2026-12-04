@@ -27,9 +27,8 @@ const app = createApp({
     apiKey: env.FIREBASE_API_KEY,
     authDomain: env.FIREBASE_AUTH_DOMAIN,
   },
-  adminUids: [...(env.ADMIN_UIDS || '').split(',').map(value => value.trim()).filter(Boolean),
-    ...(dummyLogin ? [dummyAdmin, ...superAdminUids] : [])],
-  adminPhones: (env.ADMIN_PHONES || '').split(',').map(value => value.trim()).filter(Boolean),
+  adminUids: dummyLogin ? [dummyAdmin, ...superAdminUids] : [],
+  adminPhones: [],
   trustLocalProxy: env.TRUST_LOCAL_PROXY === 'true',
   razorpay: dummyLogin && env.PLAYWRIGHT_TEST_MODE === '1' ? e2eGateway() :
     razorpayGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }),
@@ -37,6 +36,7 @@ const app = createApp({
   authRequestLimit: dummyLogin && env.PLAYWRIGHT_TEST_MODE === '1' ? 1000 : undefined,
   // The local dummy sign-in shares one browser profile across many test accounts, so it opts in explicitly.
   singleDevice: !dummyLogin || env.SINGLE_DEVICE === 'true',
+  requireProfile: !dummyLogin,
 });
 app.listen(port, host, () => {
   console.log(`Mission Selection listening on ${host}:${port}`);

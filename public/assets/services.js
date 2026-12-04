@@ -56,9 +56,13 @@ export async function api(path, {ctx, auth = false, method = 'GET', json, binary
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     check();
+    const serverMessage = typeof body?.error === 'string' && body.error &&
+      !/^(null|undefined)$/i.test(body.error.trim()) ? body.error.trim() : '';
+    const paymentRequest = /(?:razorpay|create-order|verify-payment|payment)/i.test(path);
     const error = new Error(response.status === 401 ? 'Your session has expired. Sign in again to continue.' :
+      response.status === 503 && paymentRequest ? (serverMessage || 'The payment service is temporarily unavailable. Please try again later.') :
       response.status >= 500 ? 'Something went wrong. Please try again later.' :
-      typeof body?.error === 'string' && body.error ? body.error : 'Could not complete the request. Please try again.');
+      serverMessage ? serverMessage : 'Could not complete the request. Please try again.');
     if (typeof body?.code === 'string') error.code = body.code;
     if (body?.code === 'device-in-use') window.dispatchEvent(new CustomEvent(DEVICE_CONFLICT_EVENT, {detail: error.message}));
     throw error;

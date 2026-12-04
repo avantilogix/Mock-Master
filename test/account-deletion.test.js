@@ -82,6 +82,24 @@ test('DELETE /me needs confirmation and a fresh sign-in, then erases personal da
   assert.equal(admin.some(item => item.uid.startsWith('deleted-')), false);
 });
 
+test('admins can permanently delete only disabled, non-admin accounts', async t => {
+  const {db, request} = await start(t);
+  await request('/me', 'student');
+  await request('/me', 'other');
+  seedLearner(db, 'student');
+  assert.equal((await request('/admin/users/student', 'other', 'DELETE')).status, 403);
+  assert.equal((await request('/admin/users/student', 'admin', 'DELETE')).status, 409);
+  assert.equal((await request('/admin/users/missing', 'admin', 'DELETE')).status, 404);
+  assert.equal((await request('/admin/users/admin/status', 'admin', 'POST', {disabled: true})).status, 403);
+  assert.equal((await request('/admin/users/student/status', 'admin', 'POST', {disabled: true})).status, 204);
+  assert.equal((await request('/admin/users/student', 'admin', 'DELETE')).status, 204);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM users WHERE uid='student'").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM orders WHERE uid='student'").get().n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 1);
+  const listed = await (await request('/admin/users', 'admin')).json();
+  assert.equal(listed.some(item => item.uid === 'student' || item.uid.startsWith('deleted-')), false);
+});
+
 test('administrators cannot delete themselves and the dummy sign-in skips the fresh-login check', async t => {
   const {request, freshLogin} = await start(t);
   freshLogin('admin');

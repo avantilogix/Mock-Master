@@ -47,7 +47,16 @@ export function showEbookStore(main, ctx, action) {
 function paymentPanel(target, ctx, book, action) {
   loadInto(target, ctx, async () => {
     target.replaceChildren();
-    const {order, amount, onlinePayment} = await api(`/ebooks/${idPart(book.id)}/payment`, {ctx, auth: true});
+    const response = await api(`/ebooks/${idPart(book.id)}/payment`, {ctx, auth: true});
+    const order = response?.order && typeof response.order === 'object' ? {
+      ...response.order,
+      status: ['approved', 'pending', 'rejected', 'cancelled'].includes(response.order.status) ?
+        response.order.status : 'none',
+      reference: typeof response.order.reference === 'string' ? response.order.reference : '',
+    } : {status: 'none', reference: ''};
+    const amount = response?.amount;
+    const onlinePayment = response?.onlinePayment === true;
+    const couponAvailable = response?.couponAvailable === true;
     const safeAmount = Number.isFinite(Number(amount)) ? Number(amount) : 0;
     const safeTitle = typeof book.title === 'string' && book.title.trim() &&
       !['null', 'undefined'].includes(book.title.trim().toLowerCase()) ? book.title.trim() : 'E-Book';
@@ -66,11 +75,22 @@ function paymentPanel(target, ctx, book, action) {
       return;
     }
     const onlineFeedback = status();
+    const coupon = el('input', {maxlength: '30', autocomplete: 'off', placeholder: 'Enter coupon code', 'aria-label': 'Coupon code'});
+    const apply = button('Apply', 'secondary');
+    const remove = button('Remove', 'secondary');
+    remove.hidden = true;
+    const couponFeedback = status();
+    let ebookQuote = {amount: safeAmount, originalAmount: safeAmount, discountAmount: 0, couponCode: ''};
+    let ebookQuoteValid = true;
+    const couponPanel = couponAvailable ? el('section', {class: 'checkout-coupon', 'aria-label': 'Coupon'},
+      el('strong', {}, 'Have a coupon code?'),
+      el('div', {class: 'coupon-entry'}, coupon, apply), remove, couponFeedback) : null;
     const onlineButton = button(`Make payment · ${priceText(safeAmount)}`);
     onlineButton.addEventListener('click', () => run(onlineButton, onlineFeedback, async () => {
       const dialog = target.closest('dialog');
       try {
-        await payWithRazorpay({ctx, ebookId: book.id, expectedAmount: safeAmount,
+        if (!ebookQuoteValid) throw new Error('Apply or remove the coupon to confirm the amount before paying.');
+        await payWithRazorpay({ctx, ebookId: book.id, expectedAmount: ebookQuote.amount,
           onOpen: () => dialog?.close(), onFailed: message => say(onlineFeedback, message, true)});
       } catch (error) {
         if (dialog && !dialog.open && dialog.isConnected) dialog.showModal();
@@ -83,7 +103,37 @@ function paymentPanel(target, ctx, book, action) {
       action.purchased(safeTitle);
     }, ''));
     const canPay = onlinePayment && safeAmount >= 100;
-    target.replaceChildren(
+    const updateEbookAmount = quote => {
+      ebookQuote = quote;
+      const amount = Number(quote.amount);
+      onlineButton.textContent = `Make payment · ${priceText(amount)}`;
+      ebookSummaryAmount.textContent = priceText(amount);
+      ebookSummaryCoupon.textContent = quote.couponCode ? `− ${priceText(quote.discountAmount)}` : '− ₹0';
+      remove.hidden = !quote.couponCode;
+      coupon.value = quote.couponCode || '';
+      const payable = onlinePayment && amount >= 100;
+      onlineButton.hidden = !payable;
+    };
+    const ebookSummaryCoupon = el('dd', {class: 'coupon-saving'}, '− ₹0');
+    const ebookSummaryAmount = el('dd', {}, priceText(safeAmount));
+    const refreshEbookQuote = async code => {
+      ebookQuoteValid = false;
+      apply.disabled = remove.disabled = onlineButton.disabled = true;
+      try {
+        const quote = await api(`/ebooks/${idPart(book.id)}/checkout`, {ctx, auth: true, method: 'POST',
+          json: {couponCode: code}});
+        ebookQuoteValid = true;
+        updateEbookAmount(quote);
+        say(couponFeedback, quote.couponCode ? `${quote.couponCode} applied. You save ${priceText(quote.discountAmount)}!` : '');
+      } finally {
+        apply.disabled = remove.disabled = onlineButton.disabled = false;
+      }
+    };
+    apply.addEventListener('click', () => run(apply, couponFeedback,
+      () => refreshEbookQuote(coupon.value.trim()), 'Checking…'));
+    remove.addEventListener('click', () => run(remove, couponFeedback,
+      () => refreshEbookQuote(''), 'Removing…'));
+    target.replaceChildren(...[
       order?.status === 'rejected' ? el('div', {class: 'rejection', role: 'alert'},
         el('strong', {}, 'Earlier Payment Not Approved'),
         el('p', {}, order.reviewNote || 'You can pay again online below.')) : null,
@@ -92,13 +142,17 @@ function paymentPanel(target, ctx, book, action) {
         el('h2', {}, 'Payment summary'),
         el('dl', {class: 'coupon-totals'},
           el('dt', {}, 'E-Book price'), el('dd', {}, priceText(safeAmount)),
-          el('dt', {}, 'Amount to pay'), el('dd', {}, priceText(safeAmount)))),
+          el('dt', {}, 'Coupon savings'), ebookSummaryCoupon,
+          el('dt', {}, 'Amount to pay'), ebookSummaryAmount)),
+      couponPanel,
       el('section', {class: 'checkout-coupon online-payment', 'aria-label': 'Pay online'},
         el('strong', {}, 'Secure online payment'),
         el('p', {class: 'muted'}, canPay ?
           'Pay securely by UPI, card, net banking or wallet. Your e-book unlocks as soon as the payment is confirmed.' :
           onlinePayment ? 'Online payments require a minimum amount of ₹1.' : 'Online payment is not available right now.'),
-        canPay ? onlineButton : link('Contact Support', '#support', 'button secondary'), onlineFeedback));
+        canPay ? onlineButton : link('Contact Support', '#support', 'button secondary'), onlineFeedback)
+    ].filter(child => child !== null && child !== undefined));
+    await refreshEbookQuote('');
   });
 }
 

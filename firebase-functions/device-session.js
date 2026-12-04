@@ -2,7 +2,7 @@ export const DEVICE_LEASE_MS = 30 * 24 * 60 * 60 * 1000;
 const TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 
 export const DEVICE_IN_USE_MESSAGE =
-  'Your account is already logged in on another device. Kindly sign out there and then try to log in here.';
+  'Already logged in another device.';
 export const deviceInUse = () => ({error: DEVICE_IN_USE_MESSAGE, code: 'device-in-use'});
 export const deviceRequired = () => ({
   error: 'Please reload the app and sign in again to continue.', code: 'device-required',

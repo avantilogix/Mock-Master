@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { ConsoleLog, TwaGenerator, TwaManifest } from '@bubblewrap/core';
 
 const target = resolve('android/generated');
-const appVersion = 30;
+const appVersion = 31;
 const razorpayCheckoutVersion = '1.6.41';
 const keystore = process.env.MISSION_SELECTION_KEYSTORE_PATH;
 if (!keystore) throw new Error('Set MISSION_SELECTION_KEYSTORE_PATH.');

@@ -9,3 +9,5 @@ data/
 *.aab
 android/.gradle/
 .firebase/
+test-results/
+playwright-report/

@@ -270,29 +270,6 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
       },
       remove: () => ({question: 'Delete this learning resource?'}),
     },
-    physicalBooks: {
-      label: 'Physical Books', noun: 'physical book', empty: 'No physical books published yet.',
-      details: item => [rupees(item.price), `${item.stock} in stock`, item.active ? 'Visible in store' : 'Hidden from store',
-        plural(item.orders, 'order')],
-      text: item => item.description,
-      edit(item) {
-        const title = input(item.title, 120);
-        const description = area(item.description, 2000);
-        const amount = price(item.price);
-        const stock = el('input', {type: 'number', min: '0', max: '10000', step: '1', required: '', value: String(item.stock)});
-        const visible = el('input', {type: 'checkbox'});
-        visible.checked = Boolean(item.active);
-        return {
-          fields: [field('Book Title', title), field('Description', description), field('Price (₹)', amount, priceHint),
-            field('Stock', stock), el('label', {class: 'choice'}, visible, 'Show this book in the store')],
-          values: () => ({title: textValue(title, 'Book title'), description: textValue(description, 'Description'),
-            price: toPaise(amount), stock: stock.valueAsNumber, active: visible.checked}),
-        };
-      },
-      remove: item => item.orders ?
-        {label: 'Hide from Store', question: 'This book has orders, so it will be hidden instead of deleted. Continue?'} :
-        {question: 'Delete this physical book?'},
-    },
     schedules: {
       label: 'Timetable', noun: 'session', empty: 'No timetable sessions published yet.',
       details: item => [item.day, item.startsAt, item.duration], text: item => item.description,
@@ -358,6 +335,21 @@ export function publishedManager({ctx, onChange, ...helpers}) {
   const list = el('div', {class: 'manage-list', role: 'tabpanel', id: 'published-items', tabindex: '0'});
   const body = el('div');
   const editView = adminEditorView(count, body);
+  const openEdit = (kind, id) => {
+    const key = kind === 'books' || kind === 'chapterVideos' ? 'materials' : kind;
+    if (!tabKeys.includes(key)) return false;
+    select(key);
+    tabs.hidden = false;
+    node.querySelector('.manage-toolbar').hidden = false;
+    const item = data[key]?.find(entry => entry.id === id) ||
+      data.books?.find(entry => entry.id === id) ||
+      data.chapterVideos?.find(entry => entry.id === id);
+    if (!item) return false;
+    openEditor = id;
+    expandedCard = `${key}:${id}`;
+    editView.open(editor(item._key ? config[item._key] : config[key], item));
+    return true;
+  };
 
   function select(key) {
     active = key;
@@ -538,7 +530,7 @@ export function publishedManager({ctx, onChange, ...helpers}) {
   function editor(type, item) {
     const key = item._key || active;
     const {fields, values, replacement} = type.edit(item);
-    const covers = ctx.publishingMedia && ['courses', 'books', 'physicalBooks'].includes(key) ?
+    const covers = ctx.publishingMedia && ['courses', 'books'].includes(key) ?
       coverPicker(ctx, {existing: item.images, required: false}) : null;
     const expiry = ctx.publishingMedia && key === 'courses' ?
       el('input', {type: 'date', required: item.expiresOn ? '' : null, value: item.expiresOn || ''}) : null;
@@ -598,7 +590,7 @@ export function publishedManager({ctx, onChange, ...helpers}) {
   const node = el('div', {class: 'manager'}, tabs,
     el('div', {class: 'manage-toolbar'}, search, courseFilter, refreshButton), feedback, editView.node);
   load();
-  return {node, select, reload: () => reload().catch(error => {
+  return {node, select, openEdit, reload: () => reload().catch(error => {
     if (error.name !== 'AbortError') say(feedback, `Could not refresh published content: ${error.message}`, true);
   })};
 }

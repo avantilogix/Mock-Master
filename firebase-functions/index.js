@@ -8,7 +8,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import { fail, importQuestions, mobile, pageCount, renderDemoPage, renderPage, renderUnmarkedPage, validateQuestions } from './documents.js';
+import { fail, importQuestions, pageCount, renderDemoPage, renderPage, renderUnmarkedPage, validateQuestions } from './documents.js';
 import { sampleBookPdf, sampleCourses, sampleResources } from './sample-data.js';
 import { registerVideoFileRoute, registerVideoRoutes } from './chapter-videos.js';
 import { registerPublishedRoutes } from './published.js';
@@ -27,27 +27,19 @@ import {courseTestView} from './course-test-view.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, firebaseCoupons, registerCouponAdmin} from './coupons.js';
 import {firebaseAccountDeletion, registerDeletionAdmin, registerPublicDeletionRoutes, registerSelfDeletion} from './account-deletion.js';
 import {currentReward, firebaseReferralReward, registerReferralRewardAdmin} from './referral-reward.js';
-import {PHYSICAL_NO_STOCK_NOTE, PHYSICAL_PAID_NOTE, physicalQuantity, shippingAddress} from './physical-orders.js';
 import {activeDevice, checkDevice, firebaseDeviceStore, registerDeviceAdmin, registerDeviceSession} from './device-session.js';
 import {razorpayCheckoutFields, razorpayGateway, requireOrderAmount, requireRazorpay, requireValidSignature} from './razorpay.js';
-import {createEmailOtpStore, registerEmailOtpRoutes} from './email-otp.js';
+import {createEmailOtpStore, createMailer, registerEmailOtpRoutes} from './email-otp.js';
+import {welcomeEmail} from './email-templates.js';
+import {allowedWhileIncomplete, canonicalEmail, canonicalMobile, canonicalPhone, incompleteProfileBody, missingProfileFields} from './profile.js';
 
 initializeApp();
 
 const db = getFirestore();
 const bucket = getStorage().bucket();
 const auth = getAuth();
-const adminUidsParameter = defineString('ADMIN_UIDS', { default: '' });
-const adminPhonesParameter = defineString('ADMIN_PHONES', { default: '' });
-const normalizedAdminPhones = new Set([
-  '9131463747', '9499772876', '7016660896', '9664651421',
-]);
-const normalizePhone = value => String(value || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-const isAdminPhone = phone => normalizedAdminPhones.has(normalizePhone(phone)) ||
-  parameterValue(adminPhonesParameter).split(',').map(normalizePhone).filter(Boolean).includes(normalizePhone(phone));
 const superAdminUsernames = new Set(['admin', 'khilraj']);
-const isAdmin = (uid, phone, username = '') => parameterValue(adminUidsParameter).split(',').map(value => value.trim()).includes(uid) ||
-  isAdminPhone(phone) || superAdminUsernames.has(String(username).trim().toLowerCase());
+const isAdmin = (_uid, _phone, username = '') => superAdminUsernames.has(String(username).trim().toLowerCase());
 
 async function ensureDefaultSuperAdmins(db, auth) {
   for (const username of superAdminUsernames) {
@@ -117,8 +109,7 @@ async function buildReceiptPdf({student,order,course}) {
   page.drawText(`Date  ${new Date(order.reviewedAt||order.submittedAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'})}`,{x:405,y:735,size:9,font:regular,color:muted});
   page.drawText('BILLED TO',{x:38,y:690,size:8,font:bold,color:muted});
   const billedName=typeof student?.name==='string'&&student.name.trim()?student.name.trim(): 'Student';
-  const billedPhone=typeof student?.phone==='string'&&student.phone.trim()?student.phone.trim():
-    (typeof student?.mobile==='string'&&student.mobile.trim()?`+91${student.mobile.replace(/\D/g,'')}`:'Mission Selection account');
+  const billedPhone=canonicalPhone(student)||'Mission Selection account';
   page.drawText(billedName,{x:38,y:668,size:12,font:bold});
   page.drawText(billedPhone,{x:38,y:648,size:10,font:regular,color:muted});
   page.drawRectangle({x:38,y:500,width:519,height:104,color:rgb(.96,.98,1),borderColor:rgb(.78,.86,.95),borderWidth:1});
@@ -229,6 +220,10 @@ function createApp() {
   });
   api.use(express.json({ limit: '1mb', inflate: false }));
   const emailOtpStore = createEmailOtpStore();
+  const mailer = createMailer({
+    host: process.env.SMTP_HOST, port: process.env.SMTP_PORT, username: process.env.SMTP_USERNAME,
+    password: process.env.SMTP_PASSWORD, fromAddress: process.env.EMAIL_FROM_ADDRESS, fromName: process.env.EMAIL_FROM_NAME,
+  });
   registerEmailOtpRoutes(api, {
     store: emailOtpStore,
     dummyLogin: false,
@@ -262,7 +257,8 @@ function createApp() {
       try { authUser = await auth.getUserByEmail(syntheticEmail); }
       catch { return false; }
       const student = value(await db.collection('users').doc(authUser.uid).get());
-      return Boolean(!student || !student.email || String(student.email).toLowerCase() === email);
+      return student && String(student.email || '').toLowerCase() === email ?
+        {firstName: student.firstName || String(student.name || '').split(/\s+/)[0] || ''} : false;
     },
   });
   api.post('/auth/password/reset', async (req, res) => {
@@ -285,7 +281,7 @@ function createApp() {
     if (challenge.purpose !== 'reset') {
       return res.status(403).json({error: 'The OTP was not issued for password reset.'});
     }
-    if (student && student.email && String(student.email).toLowerCase() !== email) {
+    if (!student || String(student.email || '').toLowerCase() !== email) {
       return res.status(403).json({error: 'The OTP does not match this account.'});
     }
     if (!uid) {
@@ -332,7 +328,7 @@ function createApp() {
   const login = async (req, res, next) => {
     const [scheme, token, extra] = (req.get('Authorization') || '').split(' ');
     if (scheme.toLowerCase() !== 'bearer' || !token || extra !== undefined) {
-      fail(401, 'Sign in with your mobile number.');
+      fail(401, 'Sign in with your username and password.');
     }
     let decoded;
     try {
@@ -343,17 +339,20 @@ function createApp() {
     const email = typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
     const username = email.endsWith('@accounts.mission-selection.invalid') ?
       email.slice(0, -'@accounts.mission-selection.invalid'.length) : '';
-    const user = { uid: decoded.uid, phone: decoded.phone_number || '', email, username,
+    const user = { uid: decoded.uid, email, username,
       provider: decoded.firebase?.sign_in_provider, authTime: decoded.auth_time };
     if (typeof user.uid !== 'string' || !user.uid || user.uid.length > 128 || user.provider !== 'password') {
       fail(403, 'Use a valid signed-in account.');
     }
     const userRef = db.collection('users').doc(user.uid);
     let student = value(await userRef.get());
-    await userRef.set(
-      user.phone ? {phone: user.phone, ...(user.username ? {username: user.username} : {})} :
-        {...(user.username ? {username: user.username} : {})},
-      {merge: true});
+    // Contact details come only from the users record; sign-in tokens never supply them.
+    const contact = {
+      ...(user.username ? {username: user.username} : {}),
+      ...(student && canonicalMobile(student) && (student.mobile !== canonicalMobile(student) ||
+        student.phone !== canonicalPhone(student)) ? {mobile: canonicalMobile(student), phone: canonicalPhone(student)} : {}),
+    };
+    if (Object.keys(contact).length) await userRef.set(contact, {merge: true});
     student = value(await userRef.get());
     // Disabled accounts may still delete themselves.
     if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) {
@@ -361,10 +360,7 @@ function createApp() {
         error: 'This account is disabled. Contact support to request reactivation.', code: 'account-disabled',
       });
     }
-    const savedMobile = String(student?.mobile || '').replace(/\D/g, '');
-    const effectivePhone = savedMobile ? `+91${savedMobile}` :
-      (typeof student?.phone === 'string' && mobile.test(student.phone) ? student.phone :
-        (typeof user.phone === 'string' && mobile.test(user.phone) ? user.phone : ''));
+    const effectivePhone = canonicalPhone(student);
     const admin = isAdmin(user.uid, effectivePhone, student?.username || user.username);
     // Students may be signed in on one device at a time. Admins and account deletion are exempt.
     if (!admin && !(req.method === 'DELETE' && req.path === '/me')) {
@@ -375,6 +371,10 @@ function createApp() {
       if (refused) return res.status(403).json(refused);
     }
     req.user = { uid: user.uid, phone: effectivePhone, admin, authTime: user.authTime };
+    if (!admin && !allowedWhileIncomplete(req.method, req.path)) {
+      const missing = missingProfileFields(student);
+      if (missing.length) return res.status(403).json(incompleteProfileBody(missing));
+    }
     next();
   };
   const admin = (req, _res, next) => {
@@ -435,11 +435,6 @@ function createApp() {
       String(a.startsAt || a.starts_at || '').localeCompare(String(b.startsAt || b.starts_at || '')));
     res.json(schedules);
   });
-  api.get('/physical-books', async (_req, res) => {
-    const books = (await db.collection('physicalBooks').where('active', '==', true).get()).docs.map(value).sort(byNewest);
-    res.json(books.map(book => ({ id: book.id, title: book.title, description: book.description, price: book.price,
-      stock: book.stock, images: book.images || [] })));
-  });
   api.get('/videos', async (_req, res) => {
     res.json((await queryCollection('videos')).filter(video => !video.course).sort(byNewest).map(video => ({
       id: video.id,
@@ -472,10 +467,8 @@ function createApp() {
   registerVideoFileRoute(api, { db, bucket, value, requirePurchase, videoUser: async uid => {
     const student = value(await db.collection('users').doc(uid).get());
     const superAdmin = superAdminUsernames.has(String(student?.username || '').toLowerCase());
-    const savedMobile = String(student?.mobile || '').replace(/\D/g, '');
-    const effectivePhone = savedMobile ? `+91${savedMobile}` :
-      (typeof student?.phone === 'string' && mobile.test(student.phone) ? student.phone : '');
-    if (!student || student.disabled || (!superAdmin && !mobile.test(effectivePhone))) {
+    const effectivePhone = canonicalPhone(student);
+    if (!student || student.disabled) {
       fail(403, 'This account is unavailable or disabled.');
     }
     return { uid, phone: effectivePhone, admin: isAdmin(uid, effectivePhone, student.username) };
@@ -516,7 +509,7 @@ function createApp() {
     const rawEmail = cleanText(student?.email);
     const cleanEmail = rawEmail.endsWith('@accounts.mission-selection.invalid') ? '' : rawEmail;
     const cleanUsername = cleanText(student?.username);
-    const cleanMobile = cleanText(student?.mobile);
+    const cleanMobile = canonicalMobile(student);
     if (student) {
       const stale = {};
       if (student.name !== cleanName) stale.name = cleanName;
@@ -525,11 +518,14 @@ function createApp() {
       if (student.email !== cleanEmail) stale.email = cleanEmail;
       if (student.username !== cleanUsername) stale.username = cleanUsername;
       if (student.mobile !== cleanMobile) stale.mobile = cleanMobile;
+      if (cleanMobile && student.phone !== `+91${cleanMobile}`) stale.phone = `+91${cleanMobile}`;
       if (Object.keys(stale).length) await db.collection('users').doc(uid).set(stale, {merge: true});
     }
     const orders = (await db.collection('orders').where('uid', '==', uid).get()).docs.map(value);
     const purchased = orders.filter(approvedCourseOrder);
     const selectedCourses = await Promise.all(purchased.map(order => db.collection('courses').doc(order.course).get()));
+    const missingFields = isAdmin ? [] : missingProfileFields({ name: cleanName, firstName, lastName,
+      mobile: cleanMobile, email: cleanEmail });
     res.json({
       uid,
       name: cleanName,
@@ -540,6 +536,8 @@ function createApp() {
       mobile: cleanMobile,
       phone,
       admin: isAdmin,
+      profileComplete: missingFields.length === 0,
+      missingFields,
       examPreference: student?.examPreference || '',
       examPreferences: student?.examPreferences || (student?.examPreference ?
         student.examPreference.split(',').map(item => item.trim()).filter(Boolean) : []),
@@ -558,15 +556,24 @@ function createApp() {
     };
     const username = cleanText(student.username) ||
       (req.body?.username === undefined ? '' : String(req.body.username).trim().toLowerCase());
-    const mobile = cleanText(student.mobile) ||
-      (req.body?.mobile === undefined ? '' : String(req.body.mobile).replace(/\D/g, ''));
-    const email = cleanText(student.email) ||
-      (req.body?.email === undefined ? '' : emailInput(req.body.email));
+    const mobile = req.body?.mobile === undefined ? canonicalMobile(student) :
+      String(req.body.mobile).replace(/\D/g, '');
+    const existingEmail = cleanText(student.email);
+    const email = req.body?.email === undefined ? existingEmail :
+      emailInput(req.body.email);
+    const finalEmail = email.endsWith('@accounts.mission-selection.invalid') ? '' : email;
     if (req.body?.username !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{2,29}$/.test(username)) {
       fail(422, 'Enter a valid username.');
     }
     if (req.body?.mobile !== undefined && !/^[6-9]\d{9}$/.test(mobile)) {
       fail(422, 'Enter a valid mobile number.');
+    }
+    if (req.body?.email !== undefined) {
+      const duplicates = await db.collection('users')
+        .where('email', '==', email).limit(2).get();
+      if (duplicates.docs.some(doc => doc.id !== req.user.uid)) {
+        fail(409, 'This email address is already registered.');
+      }
     }
     const firstName = req.body?.firstName === undefined ? student.firstName || '' :
       text(req.body.firstName, 'First name', 50);
@@ -580,13 +587,28 @@ function createApp() {
       email,
       username,
       mobile,
+      phone: /^[6-9]\d{9}$/.test(mobile) ? `+91${mobile}` : student.phone || '',
       examPreferences: req.body?.examPreferences === undefined ? examPreferences(
         student.examPreferences || (student.examPreference ? student.examPreference.split(',') : [])) :
         examPreferences(req.body.examPreferences),
     };
     updates.examPreference = updates.examPreferences.join(',');
+    if (!req.user.admin) {
+      const missing = missingProfileFields({ ...updates, email: finalEmail });
+      if (missing.length) return res.status(422).json({ ...incompleteProfileBody(missing),
+        error: 'First name, last name, mobile number and email are required.' });
+    }
     await ref.set(updates, { merge: true });
-    res.json({...updates, email: student.email || '', username, mobile});
+    // The welcome email goes out once, when the sign-up profile first becomes complete.
+    if (mailer && !req.user.admin && !student.welcomeEmailSentAt && finalEmail && missingProfileFields(student).length) {
+      try {
+        await mailer.send(finalEmail, welcomeEmail({ name: firstName || updates.name, email: finalEmail, username }));
+        await ref.set({ welcomeEmailSentAt: new Date().toISOString() }, { merge: true });
+      } catch (error) {
+        console.error('Welcome email failed:', error.code || error.message);
+      }
+    }
+    res.json({...updates, email: finalEmail, username: cleanText(username), mobile: cleanText(mobile)});
   });
   api.post('/me/disable', async (req, res) => {
     await db.collection('users').doc(req.user.uid).set(
@@ -646,71 +668,6 @@ function createApp() {
       }, { merge: true });
     });
     res.sendStatus(204);
-  });
-  api.get('/physical-orders', async (req, res) => {
-    const orders = (await db.collection('physicalOrders').where('uid', '==', req.user.uid).get()).docs
-      .map(value).sort(byNewest);
-    res.json(await Promise.all(orders.map(async order => ({
-      id: order.id,
-      title: value(await db.collection('physicalBooks').doc(order.book).get())?.title,
-      quantity: order.quantity,
-      amount: order.amount,
-      status: order.status,
-      reviewNote: order.reviewNote || '',
-      tracking: order.tracking || '',
-      createdAt: order.createdAt,
-    }))));
-  });
-  // Physical books are paid only through Razorpay: the order is created after the payment signature is verified.
-  api.post('/physical-orders', (_req, res) => {
-    res.status(410).json({ error: 'Physical books are purchased online with Razorpay.' });
-  });
-  api.post('/physical-orders/razorpay-order', paymentLimit, async (req, res) => {
-    const razorpay = requireRazorpay(gateway());
-    const { bookId } = req.body ?? {};
-    const book = typeof bookId === 'string' && bookId ? value(await db.collection('physicalBooks').doc(bookId).get()) : null;
-    if (!book || book.active !== true || book.stock < 1) fail(404, 'This physical book is not available.');
-    const quantity = physicalQuantity(req.body?.quantity, book.stock);
-    const address = shippingAddress(req.body?.address);
-    const amount = quantity * book.price;
-    checkQuotedAmount(req.body?.expectedAmount, amount);
-    requireOrderAmount(amount);
-    const order = await razorpay.createOrder({ amount, notes: { uid: req.user.uid, physicalBook: book.id } });
-    await db.collection('razorpayPhysicalOrders').doc(order.id).create({
-      uid: req.user.uid, book: book.id, quantity, amount, address, status: 'created', createdAt: new Date().toISOString(),
-    });
-    res.status(201).json({ order_id: order.id, amount: order.amount, currency: order.currency,
-      key_id: razorpay.keyId, description: book.title });
-  });
-  api.post('/physical-orders/razorpay-verify', paymentLimit, async (req, res) => {
-    const razorpay = requireRazorpay(gateway());
-    const fields = razorpayCheckoutFields(req.body);
-    requireValidSignature(razorpay, fields);
-    const pendingRef = db.collection('razorpayPhysicalOrders').doc(fields.orderId);
-    const result = await db.runTransaction(async transaction => {
-      const pending = value(await transaction.get(pendingRef));
-      if (!pending || pending.uid !== req.user.uid) fail(404, 'Payment order not found.');
-      const orderRef = db.collection('physicalOrders').doc(idFor('razorpay', fields.orderId));
-      if (pending.status === 'paid') {
-        if (pending.paymentId !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
-        return { id: orderRef.id, status: value(await transaction.get(orderRef))?.status || 'pending' };
-      }
-      const bookRef = db.collection('physicalBooks').doc(pending.book);
-      const book = value(await transaction.get(bookRef));
-      // Payment is already captured, so a sold-out book becomes a pending order for the admin to resolve.
-      const reserved = Boolean(book) && book.stock >= pending.quantity;
-      const now = new Date().toISOString();
-      const status = reserved ? 'approved' : 'pending';
-      if (reserved) transaction.update(bookRef, { stock: book.stock - pending.quantity });
-      transaction.create(orderRef, {
-        uid: req.user.uid, book: pending.book, quantity: pending.quantity, amount: pending.amount,
-        transactionRef: fields.paymentId, address: pending.address, status,
-        reviewNote: reserved ? PHYSICAL_PAID_NOTE : PHYSICAL_NO_STOCK_NOTE, tracking: '', createdAt: now, updatedAt: now,
-      });
-      transaction.update(pendingRef, { status: 'paid', paymentId: fields.paymentId, paidAt: now });
-      return { id: orderRef.id, status };
-    });
-    res.json({ success: true, ...result });
   });
   api.get('/courses/:id', async (req, res) => {
     const selected = await course(req.params.id);
@@ -932,7 +889,6 @@ function createApp() {
     const refs = [
       db.collection('razorpayOrders').doc(orderId),
       db.collection('razorpayEbookOrders').doc(orderId),
-      db.collection('razorpayPhysicalOrders').doc(orderId),
     ];
     for (const ref of refs) {
       await db.runTransaction(async transaction => {
@@ -959,6 +915,10 @@ function createApp() {
       if (pending.status === 'paid') {
         if (pending.paymentId !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
         return;
+      }
+      if (pending.couponCode) {
+        const redemption = await coupons.read(pending.couponCode, uid, transaction);
+        couponDiscount(redemption.coupon, redemption.used, pending.originalAmount);
       }
       const [orderSnapshots, referralSnapshot, redemption] = await Promise.all([
         transaction.get(orders.where('uid', '==', uid).where('course', '==', pending.course)),
@@ -998,13 +958,32 @@ function createApp() {
     const orders = (await db.collection('ebookOrders').where('uid', '==', req.user.uid)
       .where('ebook', '==', book.id).limit(1).get()).docs.map(value);
     const item = orders[0];
+    const couponList = await coupons.list();
+    const now = Date.now();
+    const couponAvailable = (await Promise.all(couponList
+      .filter(coupon => coupon.enabled && now >= Date.parse(coupon.startsAt) &&
+        now < Date.parse(coupon.endsAt) && coupon.usedCount < coupon.maxUsers)
+      .map(coupon => coupons.read(coupon.code, req.user.uid))))
+      .some(redemption => !redemption.used);
     res.json({
-      amount: book.price,
+      amount: Number.isSafeInteger(book.price) && book.price >= 0 ? book.price : 0,
       onlinePayment: Boolean(gateway()),
+      couponAvailable,
       order: item ? { id: item.id, amount: item.amount, status: item.paymentStatus,
         reference: item.transactionRef, note: item.paymentNote, reviewNote: item.reviewNote,
-        submittedAt: item.submittedAt } : null,
+        submittedAt: item.submittedAt } :
+        { id: '', amount: Number.isSafeInteger(book.price) ? book.price : 0,
+          status: 'none', reference: '', note: '', reviewNote: '', submittedAt: '' },
     });
+  });
+  api.post('/ebooks/:id/checkout', paymentLimit, async (req, res) => {
+    const book = value(await db.collection('ebooks').doc(req.params.id).get());
+    if (!book || book.archived) fail(404, 'E-book not found.');
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
+    const redemption = code ? await coupons.read(code, req.user.uid) : null;
+    const discount = code ? couponDiscount(redemption.coupon, redemption.used, book.price) : 0;
+    const totals = checkoutAmounts(book.price, discount, 0, false);
+    res.json({...totals, couponCode: code});
   });
   api.post('/ebooks/:id/razorpay-order', paymentLimit, async (req, res) => {
     const razorpay = requireRazorpay(gateway());
@@ -1017,19 +996,25 @@ function createApp() {
     const existing = (await orderQuery.get()).docs.map(value);
     if (existing.some(order => order.paymentStatus === 'approved')) fail(409, 'You already own this e-book.');
     if (existing.some(order => order.paymentStatus === 'pending')) fail(409, 'A payment request is already waiting for admin review.');
-    checkQuotedAmount(req.body?.expectedAmount, book.price);
-    requireOrderAmount(book.price);
-    const order = await razorpay.createOrder({amount: book.price, notes: {uid, ebook: book.id}});
+    const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
+    const redemption = code ? await coupons.read(code, uid) : null;
+    const discount = code ? couponDiscount(redemption.coupon, redemption.used, book.price) : 0;
+    const totals = checkoutAmounts(book.price, discount, 0, false);
+    checkQuotedAmount(req.body?.expectedAmount, totals.amount);
+    requireOrderAmount(totals.amount);
+    const order = await razorpay.createOrder({amount: totals.amount, notes: {uid, ebook: book.id}});
     await db.runTransaction(async transaction => {
       const [bookSnapshot, orderSnapshots] = await Promise.all([transaction.get(bookRef), transaction.get(orderQuery)]);
       const current = value(bookSnapshot);
       if (!current || current.archived) fail(404, 'E-book not found.');
-      checkQuotedAmount(book.price, current.price);
+      checkQuotedAmount(totals.amount, totals.amount);
       const latest = orderSnapshots.docs.map(value);
       if (latest.some(item => item.paymentStatus === 'approved')) fail(409, 'You already own this e-book.');
       if (latest.some(item => item.paymentStatus === 'pending')) fail(409, 'A payment request is already waiting for admin review.');
       transaction.create(db.collection('razorpayEbookOrders').doc(order.id), {
-        uid, ebook: book.id, amount: book.price, status: 'created', paymentId: '', createdAt: new Date().toISOString(),
+        uid, ebook: book.id, amount: totals.amount, originalAmount: book.price,
+        couponCode: code, discountAmount: totals.discountAmount, status: 'created', paymentId: '',
+        createdAt: new Date().toISOString(),
       });
     });
     res.status(201).json({order_id: order.id, amount: order.amount, currency: order.currency,
@@ -1055,6 +1040,11 @@ function createApp() {
       if (!existing.some(order => order.paymentStatus === 'approved')) {
         const previous = existing.find(order => order.paymentStatus === 'pending') || existing[0];
         const ref = orders.doc(previous?.id || idFor(uid, `ebook-${pending.ebook}`));
+        if (pending.couponCode) {
+          const redemption = await coupons.read(pending.couponCode, uid, transaction);
+          couponDiscount(redemption.coupon, redemption.used, pending.originalAmount);
+          if (!redemption.used) coupons.reserve(transaction, pending.couponCode, uid, ref.id, redemption.coupon);
+        }
         transaction.set(ref, {
           uid, ebook: pending.ebook, amount: pending.amount, transactionRef: fields.paymentId,
           paymentNote: 'Razorpay', payment: `razorpay:${fields.paymentId}`, paymentStatus: 'approved',
@@ -1368,7 +1358,7 @@ function createApp() {
     const ranked = (await db.collection('attempts').where('test','==',attempt.test).get()).docs.map(value)
       .filter(item => !selectedTest.live || Date.parse(item.createdAt) <= Date.parse(selectedTest.expiresAt));
     const rank = rankFirstAttempts(ranked).find(item => item.uid === req.user.uid)?.rank;
-    const pdf = await processDocument(() => buildResultPdf({student:value(student) || {phone:req.user.phone}, attempt,
+    const pdf = await processDocument(() => buildResultPdf({student:{...value(student), phone:req.user.phone}, attempt,
         course: linkedResource ? {...selectedCourse, title: linkedResource.title} : selectedCourse,
         test:selectedTest, rank, questions, answers, legacyQuestions: !attempt.hasReviewQuestions}));
     await sendPdfDownload(req, res, pdf, `${selectedTest.title}-result.pdf`,
@@ -1380,7 +1370,7 @@ function createApp() {
     if (!order) fail(404, 'Approved purchase receipt not found.');
     const [selectedCourse, student] = await Promise.all([course(req.params.id), db.collection('users').doc(req.user.uid).get()]);
     await sendPdfDownload(req, res,
-      await buildReceiptPdf({student:value(student) || {phone:req.user.phone}, order, course:selectedCourse}),
+      await buildReceiptPdf({student:{...value(student), phone:req.user.phone}, order, course:selectedCourse}),
       `${selectedCourse.title}-receipt.pdf`, {pageCount, renderPage: renderUnmarkedPage, processDocument});
   });
   api.get('/receipts', async (req, res) => {
@@ -1558,7 +1548,8 @@ function createApp() {
   registerCouponAdmin(api, coupons);
   registerReferralRewardAdmin(api, referralReward);
   registerDeviceAdmin(api, devices);
-  registerDeletionAdmin(api, accountDeletion, { isAdminPhone });
+  registerDeletionAdmin(api, accountDeletion, { isAdminPhone: () => false,
+    isAdminAccount: (_uid, username) => superAdminUsernames.has(String(username || '').toLowerCase()) });
   api.get('/admin/courses', async (req, res) => {
     res.json((await queryCollection('courses')).filter(item => !item.publicLearning &&
       (!item.archived || req.query.includeArchived === '1'))
@@ -1594,7 +1585,7 @@ function createApp() {
     const snapshots = await db.collection('attempts').where('test', '==', selected.id).get();
     const results = await Promise.all(snapshots.docs.map(value).map(async result => {
       const student = value(await db.collection('users').doc(result.uid).get());
-      return {...result, name: student?.name || 'Student', phone: student?.phone || ''};
+      return {...result, name: student?.name || 'Student', phone: canonicalPhone(student)};
     }));
     res.json({test: {id: selected.id, title: selected.title, live: Boolean(selected.live),
       startsAt: selected.startsAt, expiresAt: selected.expiresAt, durationMinutes: selected.durationMinutes,
@@ -1631,7 +1622,7 @@ function createApp() {
       [uid, value(await db.collection('users').doc(uid).get()) || {}])));
     res.json(courseAnalytics(selected, orders.map(order => {
       const student = users.get(order.uid);
-      return {...order, name: student.name, email: student.email, phone: student.phone};
+      return {...order, name: student.name, email: canonicalEmail(student), phone: canonicalPhone(student)};
     }), req.query));
   });
   media.adminRoutes();
@@ -1670,14 +1661,28 @@ function createApp() {
   api.get('/admin/users', async (_req, res) => {
     res.json((await queryCollection('users')).filter(student => !student.deleted).sort((a, b) =>
       String(a.name || a.phone).localeCompare(String(b.name || b.phone))).slice(0, 500)
-      .map(student => ({ uid: student.id, phone: student.phone, name: student.name || '', disabled: Boolean(student.disabled),
+      .map(student => ({
+        uid: student.id,
+        name: student.name || [student.firstName, student.lastName].filter(Boolean).join(' ') || '',
+        firstName: student.firstName || '',
+        lastName: student.lastName || '',
+        username: student.username || '',
+        email: canonicalEmail(student),
+        phone: canonicalPhone(student),
+        mobile: student.mobile || '',
+        admin: superAdminUsernames.has(String(student.username || '').toLowerCase()),
+        disabled: Boolean(student.disabled),
         device: activeDevice({ deviceId: student.deviceId, seenAt: student.deviceSeenAt, name: student.deviceName }) })));
   });
   api.post('/admin/users/:uid/status', async (req, res) => {
     const disabled = req.body?.disabled;
     if (typeof disabled !== 'boolean') fail(422, 'Choose a valid account status.');
     const student = db.collection('users').doc(req.params.uid);
-    if (!(await student.get()).exists) fail(404, 'Student not found.');
+    const snapshot = value(await student.get());
+    if (!snapshot) fail(404, 'User not found.');
+    if (disabled && superAdminUsernames.has(String(snapshot.username || '').toLowerCase())) {
+      fail(403, 'Administrator accounts cannot be disabled.');
+    }
     await student.set({ disabled }, { merge: true });
     res.sendStatus(204);
   });
@@ -1717,97 +1722,6 @@ function createApp() {
       createdAt: new Date().toISOString(),
     });
     res.status(201).json({ id });
-  });
-  api.get('/admin/physical-books', async (_req, res) => {
-    res.json((await queryCollection('physicalBooks')).sort(byNewest).map(book => ({
-      id: book.id,
-      title: book.title,
-      description: book.description,
-      price: book.price,
-      stock: book.stock,
-      active: book.active === true ? 1 : 0,
-      created_at: book.createdAt,
-    })));
-  });
-  api.post('/admin/physical-books', async (req, res) => {
-    const { price, stock } = req.body ?? {};
-    const active = req.body?.active ?? true;
-    if (!Number.isInteger(price) || price < 100 || price > 10_000_000 ||
-        !Number.isInteger(stock) || stock < 0 || stock > 10000) {
-      fail(422, 'Enter valid stock and a price from ₹1 to ₹100,000, in paise.');
-    }
-    if (typeof active !== 'boolean') fail(422, 'Choose whether the book is visible in the store.');
-    const id = randomUUID();
-    await db.collection('physicalBooks').doc(id).create({
-      title: text(req.body?.title, 'Title', 120),
-      description: text(req.body?.description, 'Description', 2000),
-      price,
-      stock,
-      images: await media.validate(req.body?.images),
-      active,
-      createdAt: new Date().toISOString(),
-    });
-    res.status(201).json({ id });
-  });
-  api.get('/admin/physical-orders', async (_req, res) => {
-    const orders = (await queryCollection('physicalOrders')).sort((a, b) => {
-      const pending = Number(a.status !== 'pending') - Number(b.status !== 'pending');
-      return pending || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
-    }).slice(0, 200);
-    res.json(await Promise.all(orders.map(async order => {
-      const [student, book] = await Promise.all([
-        db.collection('users').doc(order.uid).get(),
-        db.collection('physicalBooks').doc(order.book).get(),
-      ]);
-      return {
-        id: order.id,
-        uid: order.uid,
-        book: order.book,
-        quantity: order.quantity,
-        amount: order.amount,
-        transaction_ref: order.transactionRef,
-        address: order.address,
-        status: order.status,
-        review_note: order.reviewNote || '',
-        tracking: order.tracking || '',
-        created_at: order.createdAt,
-        updated_at: order.updatedAt,
-        name: value(student)?.name || 'Student',
-        accountPhone: value(student)?.phone,
-        bookTitle: value(book)?.title,
-      };
-    })));
-  });
-  api.post('/admin/physical-orders/:id/status', async (req, res) => {
-    const orderRef = db.collection('physicalOrders').doc(req.params.id);
-    await db.runTransaction(async transaction => {
-      const order = value(await transaction.get(orderRef));
-      if (!order) fail(404, 'Order not found.');
-      const status = req.body?.status;
-      if (!['approved', 'shipped', 'delivered', 'cancelled'].includes(status)) {
-        fail(422, 'Choose a valid order status.');
-      }
-      const tracking = typeof req.body?.tracking === 'string' ?
-        req.body.tracking.trim().slice(0, 100) : order.tracking || '';
-      const reviewNote = typeof req.body?.note === 'string' ?
-        req.body.note.trim().slice(0, 500) : order.reviewNote || '';
-      let bookRef;
-      let book;
-      if (status === 'approved' && order.status === 'pending') {
-        bookRef = db.collection('physicalBooks').doc(order.book);
-        book = value(await transaction.get(bookRef));
-        if (!book) fail(404, 'Physical book not found.');
-        if (book.stock < order.quantity) fail(409, 'This physical book no longer has enough stock.');
-      }
-      transaction.update(orderRef, {
-        status,
-        reviewNote,
-        tracking,
-        updatedAt: new Date().toISOString(),
-      });
-      if (bookRef) transaction.update(bookRef, { stock: book.stock - order.quantity });
-    });
-    res.sendStatus(204);
   });
   function testValues(body, courseId, folderId) {
     const {
@@ -2288,7 +2202,7 @@ function createApp() {
         submittedAt: order.submittedAt,
         reviewNote: order.reviewNote,
         name: value(student)?.name || 'Student',
-        phone: value(student)?.phone,
+        phone: canonicalPhone(value(student)),
         course: value(selectedCourse)?.title,
         type: 'course',
       };
@@ -2300,7 +2214,7 @@ function createApp() {
       ]);
       return {id: order.id, amount: order.amount, reference: order.transactionRef, note: order.paymentNote,
         status: order.paymentStatus, submittedAt: order.submittedAt, reviewNote: order.reviewNote,
-        name: value(student)?.name || 'Student', phone: value(student)?.phone,
+        name: value(student)?.name || 'Student', phone: canonicalPhone(value(student)),
         course: value(book)?.title || 'E-book', type: 'ebook'};
     }));
     res.json([...courseRows, ...ebookRows].sort((a, b) =>
@@ -2316,7 +2230,7 @@ function createApp() {
   api.get('/admin/support', async (_req, res) => {
     const tickets = (await queryCollection('tickets')).sort(byNewest).slice(0, 100);
     res.json(await Promise.all(tickets.map(async ticket => ({
-      phone: value(await db.collection('users').doc(ticket.uid).get())?.phone,
+      phone: canonicalPhone(value(await db.collection('users').doc(ticket.uid).get())),
       text: ticket.text,
     }))));
   });
