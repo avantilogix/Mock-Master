@@ -503,8 +503,9 @@ export function publishedManager({ctx, onChange, ...helpers}) {
         say(rowFeedback, '');
       }, 'Loading results…'));
       pdf.addEventListener('click', () => run(pdf, rowFeedback, async () => {
+        // The register changes with every new attempt, so bypass the saved copy and fetch it fresh each time.
         say(rowFeedback, downloadMessage(await savePdfDownload(ctx, `/admin/tests/${idPart(item.id)}/results.pdf`,
-          `${item.title} - Student Results`, 'student-results-register-v1')));
+          `${item.title} - Student Results`, `student-results-register-${Date.now()}`)));
       }, 'Preparing PDF…'));
       article.querySelector('.manage-actions').append(results, pdf);
     }

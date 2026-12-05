@@ -77,7 +77,7 @@ test('saving an older question paper replaces its cached PDF with the new layout
   assert.equal(await downloadQuestionPaper(ctx, {id: 'test', title: 'Test'}), false);
 });
 
-test('re-exporting student results upgrades the saved report without duplicate entries', async t => {
+test('re-exporting student results always fetches the latest register without duplicate entries', async t => {
   const oldDB = globalThis.indexedDB;
   const oldFetch = globalThis.fetch;
   t.after(() => { globalThis.indexedDB = oldDB; globalThis.fetch = oldFetch; });
@@ -88,11 +88,15 @@ test('re-exporting student results upgrades the saved report without duplicate e
   const path = '/admin/tests/test/results.pdf';
   await savePdfDownload(ctx, path, 'Student Results');
   contents = 'branded student results register';
-  assert.equal(await savePdfDownload(ctx, path, 'Student Results', 'student-results-register-v1'), true);
+  assert.equal(await savePdfDownload(ctx, path, 'Student Results', 'student-results-register-1'), true);
   const saved = await openSaved(ctx, 'document-pdf', path);
   assert.equal(await (await savedPart(saved, 1)).text(), contents);
   assert.equal((await savedItems('admin')).length, 1);
-  assert.equal(await savePdfDownload(ctx, path, 'Student Results', 'student-results-register-v1'), false);
+  contents = 'register including the newest attempt';
+  assert.equal(await savePdfDownload(ctx, path, 'Student Results', 'student-results-register-2'), true);
+  const refreshed = await openSaved(ctx, 'document-pdf', path);
+  assert.equal(await (await savedPart(refreshed, 1)).text(), contents);
+  assert.equal((await savedItems('admin')).length, 1);
 });
 
 test('saved content is account-scoped, revalidated, removed, and cleaned up on failure', async t => {
