@@ -80,7 +80,7 @@ export function deleteAccountSection({ctx, firebase, onDeleted}) {
   };
 }
 
-// Public page for people who cannot (or no longer want to) use the app: verify the mobile by OTP, then delete.
+// Public page for people who cannot (or no longer want to) use the app: sign in with username and password, then delete.
 export function showDeleteAccountPage(main, ctx, {firebase, authState, flow, signInLink}) {
   main.append(...heading('Delete your account', 'Mission Selection · account and data deletion'),
     panel('What happens', deletionSummary()));

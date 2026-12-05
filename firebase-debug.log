@@ -1,0 +1,27 @@
+[debug] [2026-12-05T06:41:36.998Z] ----------------------------------------------------------------------
+[debug] [2026-12-05T06:41:37.003Z] Command:       C:\Program Files\nodejs\node.exe C:\Users\MeetkumarPrajapati\AppData\Local\npm-cache\_npx\7750544ccf494d8b\node_modules\firebase-tools\lib\bin\firebase.js deploy --only hosting --project mission-selection-ba819 --non-interactive
+[debug] [2026-12-05T06:41:37.003Z] CLI Version:   15.38.1
+[debug] [2026-12-05T06:41:37.004Z] Platform:      win32
+[debug] [2026-12-05T06:41:37.004Z] Node Version:  v24.16.0
+[debug] [2026-12-05T06:41:37.004Z] Detected Agent: github_copilot_vscode_agent
+[debug] [2026-12-05T06:41:37.004Z] Time:          Sat Dec 05 2026 12:11:37 GMT+0530 (India Standard Time)
+[debug] [2026-12-05T06:41:37.004Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2026-12-05T06:41:40.258Z] > command requires scopes: ["email","openid","https://www.googleapis.com/auth/cloudplatformprojects.readonly","https://www.googleapis.com/auth/firebase","https://www.googleapis.com/auth/cloud-platform"]
+[debug] [2026-12-05T06:41:40.259Z] > authorizing via signed-in user (contact.avantilogix@gmail.com)
+[debug] [2026-12-05T06:41:40.259Z] [iam] checking project mission-selection-ba819 for permissions ["firebase.projects.get","firebasehosting.sites.update"]
+[debug] [2026-12-05T06:41:40.275Z] Checked if tokens are valid: false, expires at: 1796407460012
+[debug] [2026-12-05T06:41:40.275Z] Checked if tokens are valid: false, expires at: 1796407460012
+[debug] [2026-12-05T06:41:40.275Z] > refreshing access token with scopes: []
+[debug] [2026-12-05T06:41:40.279Z] >>> [apiv2][query] POST https://www.googleapis.com/oauth2/v3/token [none]
+[debug] [2026-12-05T06:41:40.279Z] >>> [apiv2][body] POST https://www.googleapis.com/oauth2/v3/token [omitted]
+[debug] [2026-12-05T06:41:40.752Z] <<< [apiv2][status] POST https://www.googleapis.com/oauth2/v3/token 200
+[debug] [2026-12-05T06:41:40.752Z] <<< [apiv2][body] POST https://www.googleapis.com/oauth2/v3/token [omitted]
+[debug] [2026-12-05T06:41:40.767Z] >>> [apiv2][query] POST https://cloudresourcemanager.googleapis.com/v1/projects/mission-selection-ba819:testIamPermissions [none]
+[debug] [2026-12-05T06:41:40.768Z] >>> [apiv2][(partial)header] POST https://cloudresourcemanager.googleapis.com/v1/projects/mission-selection-ba819:testIamPermissions  x-goog-user-project=mission-selection-ba819
+[debug] [2026-12-05T06:41:40.768Z] >>> [apiv2][body] POST https://cloudresourcemanager.googleapis.com/v1/projects/mission-selection-ba819:testIamPermissions {"permissions":["firebase.projects.get","firebasehosting.sites.update"]}
+[debug] [2026-12-05T06:41:42.525Z] <<< [apiv2][status] POST https://cloudresourcemanager.googleapis.com/v1/projects/mission-selection-ba819:testIamPermissions 200
+[debug] [2026-12-05T06:41:42.525Z] <<< [apiv2][body] POST https://cloudresourcemanager.googleapis.com/v1/projects/mission-selection-ba819:testIamPermissions {"permissions":["firebase.projects.get","firebasehosting.sites.update"]}
+[debug] [2026-12-05T06:41:42.527Z] Checked if tokens are valid: true, expires at: 1796456499752
+[debug] [2026-12-05T06:41:42.527Z] Checked if tokens are valid: true, expires at: 1796456499752
+[debug] [2026-12-05T06:41:42.527Z] >>> [apiv2][query] GET https://firebase.googleapis.com/v1beta1/projects/mission-selection-ba819 [none]

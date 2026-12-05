@@ -614,10 +614,10 @@ function showLegalPage(type) {
   }
   if (type === 'privacy') {
     main.append(
-      ...heading('Privacy policy', 'Last updated: 3 December 2026'),
+      ...heading('Privacy policy', 'Last updated: 5 December 2026'),
       panel('Our Commitment', el('p', {}, 'Mission Selection respects your privacy and uses personal information only to operate, secure, and improve the learning service. This policy explains what we collect, why we collect it, and the choices available to you.')),
       panel('Information We Collect', el('ul', {class: 'legal-list'},
-        el('li', {}, el('strong', {}, 'Account information: '), 'verified mobile number, username, Firebase account identifier, display name, and target exam. Password credentials are managed by Firebase Authentication; Mission Selection does not collect an email address or receive or store your plaintext password.'),
+        el('li', {}, el('strong', {}, 'Account information: '), 'first and last name, verified email address, mobile number, username, target exams, and a Firebase account identifier. Password credentials are managed by Firebase Authentication; Mission Selection never receives or stores your plaintext password.'),
         el('li', {}, el('strong', {}, 'Learning information: '), 'course purchases, test attempts, scores, saved progress, timetable entries, and support requests.'),
         el('li', {}, el('strong', {}, 'Payment information: '), 'order amount, date, status and the Razorpay order and payment identifiers (or a UPI transaction reference for older manual orders). Card, UPI PIN and bank credentials are handled by Razorpay and are never received or stored by Mission Selection.'),
         el('li', {}, el('strong', {}, 'Technical information: '), 'basic device, security, error, and service-log information required to keep the application reliable, including a random device identifier used to allow one signed-in device per account.'))),
@@ -626,21 +626,21 @@ function showLegalPage(type) {
         el('li', {}, 'Provide courses, mock tests, protected books, videos, groups, downloads, notifications, and progress reports.'),
         el('li', {}, 'Review payment proof, approve access, prevent misuse, and support refunds or disputes where applicable.'),
         el('li', {}, 'Detect fraud, protect paid content, respond to support requests, and meet legal or security obligations.'))),
-      panel('Content Protection', el('p', {}, 'Protected PDF pages may display your verified mobile number or another account-linked mark. Original source files are not intentionally provided through the reader. Saved learning content is stored on your device within the app and requires an online access check to open. Native Android versions may prevent screenshots and screen recording; browser and operating-system limitations can still affect protection.')),
-      panel('Sharing and Service Providers', el('p', {}, 'We use infrastructure providers including Firebase for authentication, hosting, databases, and storage. We do not sell personal information. Information may be shared with authorized administrators, payment verification staff, service providers under appropriate safeguards, or authorities when legally required.')),
+      panel('Content Protection', el('p', {}, 'Protected PDF pages may display your mobile number or another account-linked mark. Original source files are not intentionally provided through the reader. Saved learning content is stored on your device within the app and requires an online access check to open. Native Android versions may prevent screenshots and screen recording; browser and operating-system limitations can still affect protection.')),
+      panel('Sharing and Service Providers', el('p', {}, 'We use service providers acting on our behalf: Google Firebase for authentication, hosting, databases, and storage; Razorpay to process online payments (on Android its SDK may detect installed UPI apps to offer UPI payment and may collect device and diagnostic information); and an email delivery service (Mailtrap) to send OTP and service emails to your email address. Free library videos play in YouTube’s privacy-enhanced embedded player, which may receive device identifiers and viewing activity from Google when you play them. We do not sell personal information. Information may also be shared with authorized administrators, payment verification staff, or authorities when legally required.')),
       panel('Retention and Security', el('p', {}, 'Information is retained while needed to provide the service, keep purchase records, resolve disputes, maintain security, and comply with applicable law. We use access controls, authenticated requests, protected storage, and restricted administration, but no internet service can guarantee absolute security.')),
       panel('Your Choices', el('ul', {class: 'legal-list'},
-        el('li', {}, 'Update your display name and target exam from Profile.'),
+        el('li', {}, 'Update your name, mobile number, email address and target exams from Profile.'),
         el('li', {}, 'Request account deactivation from Profile or contact support.'),
         el('li', {}, 'Delete your account and personal data at any time from Profile → Delete My Account, online at ', link('the account deletion page', '/delete-account.html'), ', or by sending a deletion request. Payment and order records are kept without your identity for accounting and refund purposes.'),
         el('li', {}, 'Request access or correction of your personal information through Support.'),
         el('li', {}, 'You may sign out or stop using the application at any time.'))),
-      panel('Children and Policy Changes', el('p', {}, 'Mission Selection is not intended for children below the age that requires parent or guardian consent. Parents or guardians should supervise use. This policy may be updated when features or legal requirements change; the latest version and date will be shown here.')),
+      panel('Children and Policy Changes', el('p', {}, 'Mission Selection is intended for users aged 18 and above and is not directed at children. This policy may be updated when features or legal requirements change; the latest version and date will be shown here.')),
       panel('Contact', el('p', {}, 'For privacy questions or requests, open the Support section and send a message from your signed-in account.'), link('Contact Support', '#support', 'button')));
   } else {
     main.append(
-      ...heading('Terms & conditions', 'Last updated: 3 December 2026'),
-      panel('Acceptance and Eligibility', el('p', {}, 'By creating an account or using Mission Selection, you agree to these terms. You must provide a genuine, verified Indian mobile number and use the application lawfully. If you are a minor or require guardian consent, use the service under appropriate supervision.')),
+      ...heading('Terms & conditions', 'Last updated: 5 December 2026'),
+      panel('Acceptance and Eligibility', el('p', {}, 'By creating an account or using Mission Selection, you agree to these terms. You must be 18 years of age or older, provide a genuine mobile number and a valid email address, and use the application lawfully.')),
       panel('Account Responsibilities', el('ul', {class: 'legal-list'},
         el('li', {}, 'Keep control of your username, password, email address, and account security. Email OTP is used only for registration and password recovery.'),
         el('li', {}, 'An account can be signed in on one device at a time. Sign out on the other device before signing in on a new one.'),
