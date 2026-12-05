@@ -6,6 +6,7 @@ const gujaratiBytes = readFileSync(new URL('./fonts/NotoSansGujarati.ttf', impor
 const devanagariBytes = readFileSync(new URL('./fonts/NotoSansDevanagari.ttf', import.meta.url));
 const sansBytes = readFileSync(new URL('./fonts/NotoSans.ttf', import.meta.url));
 const mathBytes = readFileSync(new URL('./fonts/NotoSansMath.ttf', import.meta.url));
+const logoBytes = readFileSync(new URL('./assets/logo.png', import.meta.url));
 const fonts = [
   {name: 'Gujarati', bytes: gujaratiBytes, font: fontkit.create(gujaratiBytes)},
   {name: 'Devanagari', bytes: devanagariBytes, font: fontkit.create(devanagariBytes)},
@@ -13,6 +14,13 @@ const fonts = [
   {name: 'Math', bytes: mathBytes, font: fontkit.create(mathBytes)},
 ];
 const graphemes = new Intl.Segmenter('und', {granularity: 'grapheme'});
+
+// 05/12/2026, 12:02 PM IST - the uppercase AM/PM marker is expected on printed registers.
+function formatIst(date) {
+  const day = date.toLocaleDateString('en-IN', {timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric'});
+  const time = date.toLocaleTimeString('en-IN', {timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true});
+  return `${day}, ${time.toUpperCase()} IST`;
+}
 
 function textRuns(value) {
   const runs = [];
@@ -44,9 +52,11 @@ async function documentPdf(title, phone, render, {footer = `Licensed to ${phone 
       const bottom = margins.bottom;
       margins.bottom = 0;
       doc.rect(0, 0, width, 76).fill('#0d4c9e');
+      doc.roundedRect(42, 14, 48, 48, 10).fill('#ffffff');
+      doc.image(logoBytes, 46, 18, {fit: [40, 40]});
       doc.font('Gujarati').fontSize(17).fillColor('#ffffff')
-        .text('MISSION SELECTION', 42, 18, {lineBreak: false});
-      doc.fontSize(9).fillColor('#dcecff').text(title.toUpperCase(), 42, 44, {lineBreak: false});
+        .text('MISSION SELECTION', 104, 22, {lineBreak: false});
+      doc.fontSize(9).fillColor('#dcecff').text(title.toUpperCase(), 104, 46, {lineBreak: false});
       doc.moveTo(42, height - 46).lineTo(width - 42, height - 46).strokeColor('#d6e2ef').stroke();
       doc.fontSize(8).fillColor('#526981')
         .text(footer, 42, height - 35, {lineBreak: false});
@@ -82,7 +92,8 @@ async function documentPdf(title, phone, render, {footer = `Licensed to ${phone 
       ensure(76);
       const x = doc.page.margins.left;
       const y = doc.y;
-      const width = (doc.page.width - doc.page.margins.left - doc.page.margins.right - 20) / 3;
+      const width = (doc.page.width - doc.page.margins.left - doc.page.margins.right -
+        10 * (values.length - 1)) / values.length;
       values.forEach(([label, value], index) => {
         const left = x + index * (width + 10);
         doc.roundedRect(left, y, width, 58, 5).fillAndStroke('#f1f7fd', '#d2e2f2');
@@ -155,28 +166,50 @@ export async function buildStudentResultsPdf(test, results) {
     const percentage = result => maximum(result) > 0 ? result.score / maximum(result) * 100 : null;
     const percentages = results.map(percentage).filter(value => value !== null);
     write(test.title, {size: 20, gap: 8});
-    write(`${test.live ? 'Live examination' : 'Practice examination'} | First completed attempt per student`,
+    write(`${test.live ? 'Live Examination' : 'Practice Examination'} | First Completed Attempt per Student`,
       {color: '#526981', gap: 6});
-    write(`Generated ${new Date().toLocaleString('en-IN', {timeZone: 'Asia/Kolkata'})} IST`,
+    write(`Generated ${formatIst(new Date())}`,
       {size: 9, color: '#526981', gap: 14});
+    const duration = test.durationMinutes || test.duration_minutes;
     cards([
       ['STUDENTS', results.length],
       ['HIGHEST SCORE', percentages.length ? `${Math.max(...percentages).toFixed(1)}%` : '-'],
       ['AVERAGE SCORE', percentages.length ?
         `${(percentages.reduce((sum, value) => sum + value, 0) / percentages.length).toFixed(1)}%` : '-'],
+      ['TIME DURATION', duration ? `${duration} min` : '-'],
     ]);
+    // The note is anchored just above the page footer so the register ends with a clean, printed look.
+    const contactNote = () => {
+      if (doc.y > doc.page.height - doc.page.margins.bottom - 42) doc.addPage();
+      const y = doc.page.height - doc.page.margins.bottom - 32;
+      doc.moveTo(doc.page.margins.left, y).lineTo(doc.page.width - doc.page.margins.right, y)
+        .strokeColor('#d6e2ef').stroke();
+      doc.y = y + 10;
+      write('For any queries or concerns, kindly drop an email to missionselection27@gmail.com',
+        {size: 9, color: '#526981'});
+    };
     heading('STUDENT RESULTS');
     if (!results.length) {
       write('No completed attempts yet.', {size: 12, color: '#526981', gap: 8});
       write('Results will appear here after users submit their tests.', {color: '#526981'});
+      contactNote();
       return;
     }
+    const formatElapsed = seconds => {
+      if (!Number.isFinite(seconds) || seconds < 0) return '-';
+      const whole = Math.round(seconds);
+      const hours = Math.floor(whole / 3600);
+      const minutes = Math.floor((whole % 3600) / 60);
+      const rest = whole % 60;
+      return hours ? `${hours}h ${minutes}m ${rest}s` : minutes ? `${minutes}m ${rest}s` : `${rest}s`;
+    };
     const width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
     const columns = [
-      {label: 'Rank', width: width * .12},
-      {label: 'Student name', width: width * .48},
-      {label: 'Marks', width: width * .22},
-      {label: 'Score %', width: width * .18},
+      {label: 'Rank', width: width * .10},
+      {label: 'Student name', width: width * .40},
+      {label: 'Marks', width: width * .19},
+      {label: 'Time Taken', width: width * .16},
+      {label: 'Score %', width: width * .15},
     ];
     const size = 10;
     const lineHeight = Math.max(...fonts.map(font => doc.font(font.name).fontSize(size).currentLineHeight(true)));
@@ -233,9 +266,11 @@ export async function buildStudentResultsPdf(test, results) {
     drawRow(columns.map(column => column.label), {header: true});
     results.forEach((result, index) => drawRow([
       result.rank, result.name || 'Student', `${result.score} / ${maximum(result)}`,
+      formatElapsed(result.elapsedSeconds ?? result.elapsed_seconds),
       percentage(result) === null ? '-' : `${percentage(result).toFixed(1)}%`,
     ], {index}));
-  }, {footer: 'Admin confidential | First completed attempts only'});
+    contactNote();
+  }, {footer: 'Confidential | First Attempts Only'});
 }
 
 export async function buildResultPdf({student, attempt, course, test, rank, questions, answers, legacyQuestions = false}) {
@@ -243,7 +278,7 @@ export async function buildResultPdf({student, attempt, course, test, rank, ques
     write(test.title, {size: 18, gap: 8});
     write(`${student.name || 'Student'} | ${student.phone || ''}`);
     write(`Course: ${course.title}`);
-    write(`Submitted: ${new Date(attempt.createdAt || attempt.created_at).toLocaleString('en-IN', {timeZone: 'Asia/Kolkata'})} IST`, {gap: 10});
+    write(`Submitted: ${formatIst(new Date(attempt.createdAt || attempt.created_at))}`, {gap: 10});
     heading('PERFORMANCE SUMMARY');
     cards([
       ['SCORE', `${attempt.score}/${attempt.maxMarks || attempt.max_marks || attempt.total}`],

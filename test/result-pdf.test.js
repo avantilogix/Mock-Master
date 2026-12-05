@@ -25,21 +25,34 @@ test('student results register wraps names and repeats table headers without los
     name: index === 0 ? 'વિદ્યાર્થી પટેલ' : index === 1 ? 'विद्यार्थी शर्मा' :
       index === 2 ? `LONGNAME${'Student'.repeat(35)}ENDNAME` : `Candidate ${index + 1}`,
     score: 90 - index, maxMarks: 100,
+    elapsedSeconds: index === 3 ? undefined : index === 4 ? 3725 : 65 + index * 7,
   }));
-  const bytes = await buildStudentResultsPdf({title: 'ગુજરાતી Test - Student Results', live: true}, results);
+  const bytes = await buildStudentResultsPdf(
+    {title: 'ગુજરાતી Test - Student Results', live: true, durationMinutes: 45}, results);
   const pages = await pdfText(bytes);
   const text = pages.join(' ');
   assert.ok(pages.length > 2);
   for (const [index, page] of pages.entries()) {
     assert.match(page, /MISSION SELECTION/);
     assert.match(page, /STUDENT RESULTS REGISTER/);
-    assert.match(page, /Student name/);
-    assert.match(page, /Marks/);
-    assert.match(page, /Score %/);
-    assert.match(page, /Admin confidential/);
+    assert.match(page, /Confidential \| First Attempts Only/);
+    assert.doesNotMatch(page, /Admin confidential/);
     assert.ok(page.includes(`Page ${index + 1} of ${pages.length}`));
+    if (/ \/ 100/.test(page)) {
+      assert.match(page, /Student name/);
+      assert.match(page, /Marks/);
+      assert.match(page, /Time Taken/);
+      assert.match(page, /Score %/);
+    }
   }
-  assert.match(text, /First completed attempt per student/);
+  assert.ok(pages.filter(page => /Student name/.test(page)).length >= 2);
+  assert.match(text, /1m 5s/);
+  assert.match(text, /1h 2m 5s/);
+  assert.match(text, /First Completed Attempt per Student/);
+  assert.match(text, /TIME DURATION/);
+  assert.match(text, /45 min/);
+  assert.match(text, /Generated \d{2}\/\d{2}\/\d{4}, \d{1,2}:\d{2} (AM|PM) IST/);
+  assert.match(pages[pages.length - 1], /For any queries or concerns, kindly drop an email to missionselection27@gmail\.com/);
   assert.match(text, /ગુજરાતી/);
   assert.match(text.replace(/\s/g, ''), /પટેલ/);
   assert.match(text, /[\u0900-\u097f]/);
@@ -49,6 +62,7 @@ test('student results register wraps names and repeats table headers without los
   }
   const pdf = await getDocument({data: new Uint8Array(bytes)}).promise;
   try {
+    let noteItem = null;
     for (let number = 1; number <= pdf.numPages; number++) {
       const page = await pdf.getPage(number);
       for (const item of (await page.getTextContent()).items.filter(item => item.str.trim())) {
@@ -56,8 +70,11 @@ test('student results register wraps names and repeats table headers without los
           `Text exceeds horizontal page margins: ${item.str}`);
         assert.ok(item.transform[5] > 20 && item.transform[5] < page.view[3] - 10,
           `Text exceeds vertical page margins: ${item.str}`);
+        if (item.str.includes('For any queries')) noteItem = item;
       }
     }
+    assert.ok(noteItem, 'Contact note is missing');
+    assert.ok(noteItem.transform[5] < 110, 'Contact note is not anchored to the bottom of the page');
   } finally { await pdf.destroy(); }
 });
 
@@ -65,6 +82,7 @@ test('student results register shows an honest empty state', async () => {
   const pages = await pdfText(await buildStudentResultsPdf({title: 'No submissions'}, []));
   assert.equal(pages.length, 1);
   assert.match(pages[0], /No completed attempts yet/);
+  assert.match(pages[0], /missionselection27@gmail\.com/);
   assert.doesNotMatch(pages[0], /NaN|Infinity/);
 });
 
