@@ -98,7 +98,7 @@ function courseSlider(courses, slides, {label, dotName, className}) {
     if (courses.length < 2 || document.hidden) return;
     rotationTimer = window.setInterval(() => {
       if (!document.hidden) go((position + 1) % courses.length);
-    }, 3000);
+    }, 5000);
   };
   if (className === 'home-cover-slider') {
     track.addEventListener('mouseenter', stopRotation);
