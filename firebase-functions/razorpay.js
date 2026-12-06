@@ -29,7 +29,32 @@ export function razorpayGateway({ keyId, keySecret } = {}) {
       const received = Buffer.from(signature, 'hex');
       return received.length === expected.length && timingSafeEqual(received, expected);
     },
+    // Confirms directly with Razorpay whether an order was paid, for orders whose
+    // in-app confirmation never arrived (for example when Android killed the app mid-UPI).
+    async capturedPayment(orderId) {
+      try {
+        const result = await client.orders.fetchPayments(orderId);
+        const payments = Array.isArray(result?.items) ? result.items : [];
+        return payments.find(payment => payment?.status === 'captured' && typeof payment?.id === 'string') || null;
+      } catch (error) {
+        const code = error?.error?.code || error?.code || 'UNKNOWN';
+        console.error('Razorpay payment lookup failed:', error?.statusCode, code);
+        return null;
+      }
+    },
   };
+}
+
+// Orders a user abandoned mid-checkout (or cancelled locally after the money left their bank)
+// can still hold a captured payment at Razorpay; these are the ones worth reconciling.
+export const RECOVERABLE_RAZORPAY_STATUSES = ['created', 'cancelled'];
+export const PAYMENT_RECOVERY_LIMIT = 8;
+
+export function recoverablePayments(orders) {
+  return orders
+    .filter(order => RECOVERABLE_RAZORPAY_STATUSES.includes(order.status))
+    .sort((a, b) => String(b.createdAt || b.created_at || '').localeCompare(String(a.createdAt || a.created_at || '')))
+    .slice(0, PAYMENT_RECOVERY_LIMIT);
 }
 
 export function requireRazorpay(gateway) {

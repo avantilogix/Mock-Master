@@ -117,6 +117,7 @@ Every purchase — courses and e-books — is paid through Razorpay. There is no
 - **E-books:** `POST /api/ebooks/:id/razorpay-order` and `/api/ebooks/razorpay-verify`.
 - The legacy manual endpoint (`POST /api/ebooks/:id/payment`) returns 410, and a course payment that needs money now returns 409 asking the student to pay online. Older pending manual orders still in a database can be approved or rejected in **Admin → Course Payments** and the e-book order list; no new ones can be created.
 - Minimum order is ₹1. Verification checks the HMAC-SHA256 signature of `order_id|payment_id` with the secret before approving access without admin review.
+- **Stuck-payment recovery:** if Razorpay captures the money but the app never reports back (for example Android kills the app during a UPI switch), `POST /api/recover-payments` confirms the order's captured payment directly with Razorpay's API and approves it. The app calls this on every sign-in, and `create-order`/`razorpay-order` run the same check first so a retry unlocks the earlier purchase instead of charging twice.
 
 An admin account can open a course from the learner catalog using **Buy Now** without payment; this does not create an order. Refunds, chargebacks, and entitlement revocation still require an operator process; do not enable live sales without one.
 

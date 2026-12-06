@@ -279,6 +279,7 @@ async function initializeProfile(current) {
   try {
     await refreshProfile(current);
     await saveSignupProfile(current);
+    recoverPendingPayments(current);
   } catch (error) {
     if (error.code === 'account-disabled' && current.current()) {
       try {
@@ -293,6 +294,15 @@ async function initializeProfile(current) {
       render(main.contains(document.activeElement));
     }
   }
+}
+
+// A payment Razorpay captured can miss its in-app confirmation (for example when Android kills the
+// app during a UPI switch). Ask the server to reconcile such orders whenever a session starts.
+async function recoverPendingPayments(current) {
+  try {
+    const result = await api('/recover-payments', {ctx: current, auth: true, method: 'POST'});
+    if (result?.recovered && current.current()) render();
+  } catch { /* Recovery runs again on the next sign-in, and checkout itself also reconciles. */ }
 }
 
 function renderNav(parsed) {

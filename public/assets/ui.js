@@ -129,7 +129,7 @@ export function icon(name, className) {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
   const use = document.createElementNS(namespace, 'use');
-  use.setAttribute('href', `/assets/icons.svg?v=global-ui-icons-v2#${name}`);
+  use.setAttribute('href', `/assets/icons.svg?v=global-ui-icons-v3#${name}`);
   svg.append(use);
   return svg;
 }

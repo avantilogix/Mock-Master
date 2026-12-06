@@ -1,5 +1,5 @@
 import {api} from './services.js';
-import {bindForm, button, el, field, formatDate, idPart, loadInto, panel, status} from './ui.js?v=merge-resolved-v1';
+import {bindForm, button, el, field, formatDate, iconAction, idPart, loadInto, panel, say, status} from './ui.js?v=merge-resolved-v1';
 
 const money = value => new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(value / 100);
 
@@ -11,14 +11,45 @@ export function courseAnalyticsPanel(ctx) {
   const pageSize = el('select', {}, ...[10, 20, 50].map(size => el('option', {value: String(size)}, String(size))));
   pageSize.value = '20';
   const apply = button('Apply Filters', null, 'submit');
+  const clear = button('Clear Filters', 'secondary');
   const feedback = status();
   const report = el('div', {class: 'course-analytics-report'});
+  // Records always follow the filters that were applied, not values still being typed in the panel.
+  const defaults = {search: '', from: '', to: '', pageSize: '20'};
+  let applied = {...defaults};
+  const appliedCount = () => ['search', 'from', 'to'].filter(key => applied[key]).length;
+  const filterToggle = iconAction(button('', 'secondary'), 'filter', 'Filters');
+  filterToggle.classList.add('filter-toggle');
+  const filterCount = el('span', {class: 'filter-count', hidden: ''});
+  filterToggle.append(filterCount);
+  const syncFilterBadge = () => {
+    const count = appliedCount();
+    filterCount.textContent = String(count);
+    filterCount.hidden = count === 0;
+    const label = count ? `Filters (${count} applied)` : 'Filters';
+    filterToggle.setAttribute('aria-label', label);
+    filterToggle.title = label;
+  };
+  syncFilterBadge();
   const form = el('form', {class: 'course-analytics-filters'},
     field('Search users', search), field('From date (IST)', from), field('To date (IST)', to),
-    field('Rows per page', pageSize), apply, feedback);
+    field('Rows per page', pageSize),
+    el('div', {class: 'actions'}, apply, clear), feedback);
+  const filterBox = el('div', {class: 'course-analytics-filterbox', hidden: ''}, form);
+  const setFiltersOpen = open => {
+    filterBox.hidden = !open;
+    filterToggle.setAttribute('aria-expanded', String(open));
+  };
+  setFiltersOpen(false);
+  filterToggle.addEventListener('click', () => {
+    setFiltersOpen(filterBox.hidden);
+    if (!filterBox.hidden) search.focus();
+  });
+  const toolbar = el('div', {class: 'course-analytics-toolbar', hidden: ''},
+    el('h3', {}, 'Payment Records'), filterToggle);
   const node = panel('Course-Wise Analytics', field('Search courses', searchCourses), field('Select course', course),
     el('p', {class: 'muted'}, 'Revenue includes approved course payments only.'),
-    form, report);
+    toolbar, filterBox, report);
   let courses = [], page = 1, version = 0;
   const selectOptions = () => {
     const selected = course.value;
@@ -31,11 +62,14 @@ export function courseAnalyticsPanel(ctx) {
   const load = () => {
     const current = ++version;
     if (!course.value) {
+      toolbar.hidden = true;
+      setFiltersOpen(false);
       report.replaceChildren(el('p', {class: 'empty'}, 'Choose a course to view its payment records.'));
       return;
     }
-    const query = new URLSearchParams({search: search.value, from: from.value, to: to.value,
-      page: String(page), pageSize: pageSize.value});
+    toolbar.hidden = false;
+    const query = new URLSearchParams({search: applied.search, from: applied.from, to: applied.to,
+      page: String(page), pageSize: applied.pageSize});
     loadInto(report, ctx, async () => {
       const result = await api(`/admin/courses/${idPart(course.value)}/analytics?${query}`, {ctx, auth: true});
       if (!ctx.current() || current !== version) return;
@@ -57,7 +91,9 @@ export function courseAnalyticsPanel(ctx) {
       next.disabled = page >= result.pages;
       previous.addEventListener('click', () => { page--; load(); });
       next.addEventListener('click', () => { page++; load(); });
-      report.replaceChildren(cards, el('p', {class: 'muted'}, 'Summary follows the current filters. Average is revenue per successful purchase. Duplicate transaction references are excluded from totals.'),
+      const filtered = appliedCount();
+      report.replaceChildren(cards, el('p', {class: 'muted'},
+        `${filtered ? `${filtered} filter${filtered === 1 ? '' : 's'} applied. ` : ''}Summary follows the current filters. Average is revenue per successful purchase. Duplicate transaction references are excluded from totals.`),
         result.purchases.length ? el('div', {class: 'course-analytics-scroll', tabindex: '0',
           role: 'region', 'aria-label': 'Course purchase records'}, table) :
           el('p', {class: 'empty'}, 'No payment records match these filters.'),
@@ -65,7 +101,22 @@ export function courseAnalyticsPanel(ctx) {
     });
   };
   course.addEventListener('change', () => { page = 1; load(); });
-  bindForm(form, apply, feedback, async () => { page = 1; load(); });
+  bindForm(form, apply, feedback, async () => {
+    applied = {search: search.value.trim(), from: from.value, to: to.value, pageSize: pageSize.value};
+    page = 1;
+    syncFilterBadge();
+    setFiltersOpen(false);
+    load();
+  });
+  clear.addEventListener('click', () => {
+    search.value = from.value = to.value = '';
+    pageSize.value = defaults.pageSize;
+    applied = {...defaults};
+    page = 1;
+    syncFilterBadge();
+    say(feedback, 'Filters cleared.');
+    load();
+  });
   return {node, reload: () => loadInto(report, ctx, async () => {
     courses = await api('/admin/courses?includeArchived=1', {ctx, auth: true});
     selectOptions();

@@ -1967,6 +1967,9 @@ test('mobile e-book checkout offers Razorpay and unlocks after verification', as
   await page.route('**/api/ebooks/ebook-example/payment', route => route.fulfill({json: {
     amount: 10000, onlinePayment: true, payment: {configured: false}, order: null,
   }}));
+  await page.route('**/api/ebooks/ebook-example/checkout', route => route.fulfill({json: {
+    amount: 10000, originalAmount: 10000, discountAmount: 0, couponCode: '',
+  }}));
   await page.route('**/api/ebooks/ebook-example/razorpay-order', route => {
     expect(route.request().postDataJSON()).toEqual({expectedAmount: 10000});
     return route.fulfill({json: {
@@ -1988,7 +1991,7 @@ test('mobile e-book checkout offers Razorpay and unlocks after verification', as
   });
   await page.goto('/#ebook/ebook-example');
   const dialog = page.getByRole('dialog');
-  const pay = dialog.getByRole('button', {name: /Pay .* online/i});
+  const pay = dialog.getByRole('button', {name: /Make payment/});
   await expect(pay).toBeVisible();
   const bounds = await pay.boundingBox();
   expect(bounds.x).toBeGreaterThanOrEqual(0);
@@ -2018,7 +2021,7 @@ test('e-book checkout is Razorpay-only and explains when Razorpay is unavailable
   }}));
   await page.goto('/#ebook/ebook-example');
   let dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', {name: /Pay .* online/i})).toBeVisible();
+  await expect(dialog.getByRole('button', {name: /Make payment/})).toBeVisible();
   await expect(dialog.getByLabel('UPI Transaction Reference')).toHaveCount(0);
   onlinePayment = false;
   await page.reload();
@@ -2347,7 +2350,7 @@ test('student pays with Razorpay and the course unlocks immediately', async ({ p
   await page.goto('/#course/sample-bank-exam');
   await page.getByRole('button', { name: 'Buy Now' }).first().click();
   await expect(page.getByLabel('UPI Transaction Reference')).toHaveCount(0);
-  await page.getByRole('button', { name: /Pay .* online/i }).click();
+  await page.getByRole('button', { name: /Make payment/ }).click();
   await expect(page.getByText('Purchased · Approved')).toBeVisible();
   expect((await request.get('/api/courses/sample-bank-exam', { headers })).status()).toBe(200);
 });
@@ -2453,7 +2456,7 @@ test('course payment approval controls every course resource after refresh and s
   await page.goto('/#catalog');
   await page.getByRole('link', {name: `Open course: ${title}`}).click();
   await page.getByRole('button', {name: 'Buy Now'}).first().click();
-  await expect(page.getByText('Not Purchased', {exact: true})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Payment summary'})).toBeVisible();
   for (const route of [`book/${id}/${bookId}`, `video/${id}/${videoId}`, `test/${id}/${testId}`]) {
     await page.goto(`/#${route}`);
     await expect(page.getByText('Purchase this course to unlock it.')).toBeVisible();
@@ -2479,6 +2482,8 @@ test('course payment approval controls every course resource after refresh and s
   await expect(payment.getByRole('button', {name: 'Reject', exact: true})).toHaveCount(0);
   expect((await request.post(`/api/admin/payments/${reference}/reject`, {headers: admin, data: {note: 'Reference not verified'}})).status()).toBe(410);
 
+  // Manual rejection is read-only through the API now, so the rejected legacy state is written directly.
+  legacyOrder({headers: buyer, course: id, status: 'rejected', reference, note: 'Reference not verified'});
   await signIn(page, phone);
   await page.goto(`/#course/${id}`);
   await page.getByRole('button', {name: 'Buy Now'}).first().click();
@@ -2489,7 +2494,7 @@ test('course payment approval controls every course resource after refresh and s
   await installFakeRazorpayCheckout(page);
   await page.reload();
   await page.getByRole('button', {name: 'Buy Now'}).first().click();
-  await page.getByRole('button', {name: /Pay .* online/i}).click();
+  await page.getByRole('button', {name: /Make payment/}).click();
   await expect(page.getByText('Purchased · Approved')).toBeVisible();
   await signIn(page, phone);
   await page.goto(`/#course/${id}`);

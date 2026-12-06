@@ -22,7 +22,7 @@ import { registerVisibilityRoutes, visibilityInput } from '../firebase-functions
 import {courseAnalytics, emailInput} from '../firebase-functions/course-analytics.js';
 import {buildQuestionPaperPdf, buildResultPdf, buildStudentResultsPdf} from '../firebase-functions/result-pdf.js';
 import {checkQuotedAmount, checkoutAmounts, couponCode, couponDiscount, registerCouponAdmin, sqliteCoupons} from '../firebase-functions/coupons.js';
-import {razorpayCheckoutFields, requireOrderAmount, requireRazorpay, requireValidSignature} from '../firebase-functions/razorpay.js';
+import {razorpayCheckoutFields, recoverablePayments, requireOrderAmount, requireRazorpay, requireValidSignature} from '../firebase-functions/razorpay.js';
 import {registerDeletionAdmin, registerPublicDeletionRoutes, registerSelfDeletion, sqliteAccountDeletion} from '../firebase-functions/account-deletion.js';
 import {currentReward, registerReferralRewardAdmin, sqliteReferralReward} from '../firebase-functions/referral-reward.js';
 import {activeDevice, checkDevice, registerDeviceAdmin, registerDeviceSession, sqliteDeviceStore} from '../firebase-functions/device-session.js';
@@ -138,6 +138,8 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   });
   const authLimit = limit(authRequestLimit);
   const paymentLimit = limit(20);
+  // Recovery runs at every sign-in, so it gets its own bucket and never consumes checkout budget.
+  const recoveryLimit = limit(60);
   const demoLimit = limit(60);
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
@@ -159,6 +161,9 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   }
   const superAdminUsernames = new Set(['admin', 'khilraj']);
   const admins = new Set(adminUids);
+  // Admin-authored community content is labelled "Admin", never with a student-style name.
+  const isAdminAccount = (uid, username) => admins.has(uid) ||
+    superAdminUsernames.has(String(username || '').toLowerCase());
   const normalizePhone = value => String(value || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
   const linkSecret = randomBytes(32);
   const videoSignature = (id, uid, expires) => createHmac('sha256', linkSecret).update(`${id}|${uid}|${expires}`).digest('base64url');
@@ -189,8 +194,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (student?.disabled && !(req.method === 'DELETE' && req.path === '/me')) return res.status(403).json({
       error: 'This account is disabled. Contact support to request reactivation.', code: 'account-disabled',
     });
-    const isAdminUser = admins.has(user.uid) ||
-      superAdminUsernames.has(String(student?.username || user.username || '').toLowerCase());
+    const isAdminUser = isAdminAccount(user.uid, student?.username || user.username);
     // Students may be signed in on one device at a time. Admins and account deletion are exempt.
     if (singleDevice && !isAdminUser && !(req.method === 'DELETE' && req.path === '/me')) {
       const refused = await checkDevice(devices, { uid: user.uid, header: req.get('X-Device-Id'), userAgent: req.get('User-Agent') });
@@ -316,8 +320,9 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
   api.get('/courses/:id/reviews', (req, res) => {
     const selected = course(req.params.id);
     if (selected.archived || [CURRENT_AFFAIRS_COURSE_ID, FREE_TEST_COURSE_ID].includes(selected.id)) fail(404, 'Course not found.');
-    res.json(all(`SELECT COALESCE(NULLIF(s.name, ''), 'Student') AS name, r.rating, r.text
-      FROM reviews r JOIN users s USING (uid) WHERE r.course=? ORDER BY r.rowid DESC LIMIT 100`, req.params.id));
+    res.json(all(`SELECT uid, s.username, COALESCE(NULLIF(s.name, ''), 'Student') AS name, r.rating, r.text
+      FROM reviews r JOIN users s USING (uid) WHERE r.course=? ORDER BY r.rowid DESC LIMIT 100`, req.params.id)
+      .map(row => ({name: isAdminAccount(row.uid, row.username) ? 'Admin' : row.name, rating: row.rating, text: row.text})));
   });
   api.get('/timetable', (_req, res) => res.json(all('SELECT * FROM schedules ORDER BY day, starts_at')));
   api.get('/videos', (_req, res) => res.json(all(`SELECT v.id, v.title, v.description, v.video_id AS videoId,
@@ -491,8 +496,9 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
           firstAttempt: firstScore === null ? null : {score: firstScore, maxMarks: firstMaxMarks}})),
       books: all('SELECT id, title, pages, subject, chapter, folder_id AS folderId FROM books WHERE course=? ORDER BY subject, chapter, rowid', id),
       videos: all('SELECT id, title, subject, chapter, type, size, folder_id AS folderId FROM chapter_videos WHERE course=? ORDER BY subject, chapter, rowid', id),
-      messages: all(`SELECT COALESCE(NULLIF(s.name, ''), 'Student') AS name, m.text
-        FROM messages m JOIN users s USING (uid) WHERE m.course=? ORDER BY m.id DESC LIMIT 100`, id).reverse(),
+      messages: all(`SELECT uid, s.username, COALESCE(NULLIF(s.name, ''), 'Student') AS name, m.text
+        FROM messages m JOIN users s USING (uid) WHERE m.course=? ORDER BY m.id DESC LIMIT 100`, id).reverse()
+        .map(row => ({name: isAdminAccount(row.uid, row.username) ? 'Admin' : row.name, text: row.text})),
     });
   });
   api.post('/courses/:id/messages', (req, res) => {
@@ -581,6 +587,10 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (one("SELECT 1 FROM orders WHERE uid=? AND course=? AND payment_status='pending'", uid, course.id)) {
       fail(409, 'A payment request is already waiting for admin review.');
     }
+    // An earlier checkout may have been paid without the app hearing back; unlock it instead of charging twice.
+    if ((await recoverRazorpayPayments(gateway, uid, {courseId: course.id})).courses) {
+      fail(409, 'You already own this course.');
+    }
     const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
     const discount = code ? couponDiscount(coupons.get(code), coupons.used(code, uid), course.price) : 0;
     const credits = one('SELECT credits FROM referrals WHERE uid=?', uid)?.credits || 0;
@@ -610,17 +620,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     }
     res.json({success: true, status: 'cancelled'});
   });
-  api.post('/verify-payment', paymentLimit, (req, res) => {
-    const gateway = requireRazorpay(razorpay);
-    const fields = razorpayCheckoutFields(req.body);
-    requireValidSignature(gateway, fields);
-    const { uid } = req.user;
-    const pending = one('SELECT * FROM razorpay_orders WHERE id=? AND uid=?', fields.orderId, uid);
-    if (!pending) fail(404, 'Payment order not found.');
-    if (pending.status === 'paid') {
-      if (pending.payment_id !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
-      return res.json({ success: true, status: 'approved' });
-    }
+  function approveCourseRazorpayPayment(uid, pending, paymentId) {
     if (pending.coupon_code) {
       couponDiscount(coupons.get(pending.coupon_code), coupons.used(pending.coupon_code, uid), pending.original_amount);
     }
@@ -640,10 +640,79 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
             payment_note=excluded.payment_note, submitted_at=excluded.submitted_at, review_note='',
             reviewed_at=excluded.reviewed_at, reviewed_by='razorpay'`,
         orderId, uid, pending.course, pending.amount, pending.original_amount, pending.credits_used, pending.coupon_code,
-        pending.discount_amount, fields.paymentId, now, `razorpay:${fields.paymentId}`, now);
+        pending.discount_amount, paymentId, now, `razorpay:${paymentId}`, now);
       }
-      run("UPDATE razorpay_orders SET status='paid', payment_id=? WHERE id=?", fields.paymentId, pending.id);
+      run("UPDATE razorpay_orders SET status='paid', payment_id=? WHERE id=?", paymentId, pending.id);
     });
+  }
+  function approveEbookRazorpayPayment(uid, pending, paymentId) {
+    transaction(() => {
+      const existing = one('SELECT id, payment_status FROM ebook_orders WHERE uid=? AND ebook=?', uid, pending.ebook);
+      if (pending.coupon_code) {
+        couponDiscount(coupons.get(pending.coupon_code), coupons.used(pending.coupon_code, uid),
+          pending.original_amount);
+        coupons.reserve(pending.coupon_code, uid, existing?.id || randomUUID());
+      }
+      const now = new Date().toISOString();
+      if (existing?.payment_status !== 'approved') {
+        run(`INSERT INTO ebook_orders (id, uid, ebook, amount, transaction_ref, payment_note, payment, payment_status,
+          submitted_at, reviewed_at, reviewed_by) VALUES (?, ?, ?, ?, ?, 'Razorpay', ?, 'approved', ?, ?, 'razorpay')
+          ON CONFLICT(uid, ebook) DO UPDATE SET amount=excluded.amount, transaction_ref=excluded.transaction_ref,
+          payment_note='Razorpay', payment=excluded.payment, payment_status='approved', review_note='',
+          submitted_at=excluded.submitted_at, reviewed_at=excluded.reviewed_at, reviewed_by='razorpay'`,
+        existing?.id || randomUUID(), uid, pending.ebook, pending.amount, paymentId,
+        `razorpay:${paymentId}`, now, now);
+      }
+      run("UPDATE razorpay_ebook_orders SET status='paid', payment_id=? WHERE id=?", paymentId, pending.id);
+    });
+  }
+  // Reconciles orders whose money was captured by Razorpay but whose in-app confirmation never arrived.
+  async function recoverRazorpayPayments(gateway, uid, {courseId = '', ebookId = ''} = {}) {
+    const courseRows = ebookId ? [] :
+      all(`SELECT * FROM razorpay_orders WHERE uid=?${courseId ? ' AND course=?' : ''}`,
+        ...courseId ? [uid, courseId] : [uid]);
+    const ebookRows = courseId ? [] :
+      all(`SELECT * FROM razorpay_ebook_orders WHERE uid=?${ebookId ? ' AND ebook=?' : ''}`,
+        ...ebookId ? [uid, ebookId] : [uid]);
+    const candidates = recoverablePayments([
+      ...courseRows.map(row => ({...row, kind: 'course'})),
+      ...ebookRows.map(row => ({...row, kind: 'ebook'})),
+    ]);
+    const recovered = {courses: 0, ebooks: 0};
+    for (const pending of candidates) {
+      const payment = await gateway.capturedPayment(pending.id);
+      if (!payment) continue;
+      try {
+        if (pending.kind === 'course') {
+          approveCourseRazorpayPayment(uid, pending, payment.id);
+          recovered.courses++;
+        } else {
+          approveEbookRazorpayPayment(uid, pending, payment.id);
+          recovered.ebooks++;
+        }
+      } catch (error) {
+        console.error('Payment recovery failed:', pending.id, error.message);
+      }
+    }
+    return recovered;
+  }
+  api.post('/recover-payments', recoveryLimit, async (req, res) => {
+    const gateway = requireRazorpay(razorpay);
+    const recovered = await recoverRazorpayPayments(gateway, req.user.uid);
+    res.json({recovered: recovered.courses + recovered.ebooks, ...recovered});
+  });
+  api.post('/verify-payment', paymentLimit, (req, res) => {
+    const gateway = requireRazorpay(razorpay);
+    const fields = razorpayCheckoutFields(req.body);
+    requireValidSignature(gateway, fields);
+    const { uid } = req.user;
+    const pending = one('SELECT * FROM razorpay_orders WHERE id=? AND uid=?', fields.orderId, uid);
+    if (!pending) fail(404, 'Payment order not found.');
+    if (pending.status === 'paid') {
+      if (pending.payment_id !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
+      return res.json({ success: true, status: 'approved' });
+    }
+    approveCourseRazorpayPayment(uid, pending, fields.paymentId);
     res.json({ success: true, status: 'approved' });
   });
   api.get('/ebooks/:id/payment', (req, res) => {
@@ -681,6 +750,10 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const existing = one('SELECT payment_status FROM ebook_orders WHERE uid=? AND ebook=?', req.user.uid, book.id);
     if (existing?.payment_status === 'approved') fail(409, 'You already own this e-book.');
     if (existing?.payment_status === 'pending') fail(409, 'A payment request is already waiting for admin review.');
+    // An earlier checkout may have been paid without the app hearing back; unlock it instead of charging twice.
+    if ((await recoverRazorpayPayments(gateway, req.user.uid, {ebookId: book.id})).ebooks) {
+      fail(409, 'You already own this e-book.');
+    }
     const code = req.body?.couponCode ? couponCode(req.body.couponCode) : '';
     const discount = code ? couponDiscount(coupons.get(code), coupons.used(code, req.user.uid), book.price) : 0;
     const totals = checkoutAmounts(book.price, discount, 0, false);
@@ -704,31 +777,13 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const gateway = requireRazorpay(razorpay);
     const fields = razorpayCheckoutFields(req.body);
     requireValidSignature(gateway, fields);
-    transaction(() => {
-      const pending = one('SELECT * FROM razorpay_ebook_orders WHERE id=? AND uid=?', fields.orderId, req.user.uid);
-      if (!pending) fail(404, 'Payment order not found.');
-      if (pending.status === 'paid') {
-        if (pending.payment_id !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
-        return;
-      }
-      const existing = one('SELECT id, payment_status FROM ebook_orders WHERE uid=? AND ebook=?', req.user.uid, pending.ebook);
-      if (pending.coupon_code) {
-        couponDiscount(coupons.get(pending.coupon_code), coupons.used(pending.coupon_code, req.user.uid),
-          pending.original_amount);
-        coupons.reserve(pending.coupon_code, req.user.uid, existing?.id || randomUUID());
-      }
-      const now = new Date().toISOString();
-      if (existing?.payment_status !== 'approved') {
-        run(`INSERT INTO ebook_orders (id, uid, ebook, amount, transaction_ref, payment_note, payment, payment_status,
-          submitted_at, reviewed_at, reviewed_by) VALUES (?, ?, ?, ?, ?, 'Razorpay', ?, 'approved', ?, ?, 'razorpay')
-          ON CONFLICT(uid, ebook) DO UPDATE SET amount=excluded.amount, transaction_ref=excluded.transaction_ref,
-          payment_note='Razorpay', payment=excluded.payment, payment_status='approved', review_note='',
-          submitted_at=excluded.submitted_at, reviewed_at=excluded.reviewed_at, reviewed_by='razorpay'`,
-        existing?.id || randomUUID(), req.user.uid, pending.ebook, pending.amount, fields.paymentId,
-        `razorpay:${fields.paymentId}`, now, now);
-      }
-      run("UPDATE razorpay_ebook_orders SET status='paid', payment_id=? WHERE id=?", fields.paymentId, pending.id);
-    });
+    const pending = one('SELECT * FROM razorpay_ebook_orders WHERE id=? AND uid=?', fields.orderId, req.user.uid);
+    if (!pending) fail(404, 'Payment order not found.');
+    if (pending.status === 'paid') {
+      if (pending.payment_id !== fields.paymentId) fail(409, 'This order was already paid with a different payment.');
+    } else {
+      approveEbookRazorpayPayment(req.user.uid, pending, fields.paymentId);
+    }
     res.json({success: true, status: 'approved'});
   });
   // E-books are paid only through Razorpay; manual UPI proof is no longer accepted.

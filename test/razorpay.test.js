@@ -5,7 +5,8 @@ import test from 'node:test';
 import {PDFDocument} from 'pdf-lib';
 import {createApp} from '../server/app.js';
 import {openDatabase} from '../server/database.js';
-import {razorpayCheckoutFields, razorpayGateway, requireOrderAmount} from '../firebase-functions/razorpay.js';
+import {fakeGateway} from './online-payment.js';
+import {razorpayCheckoutFields, razorpayGateway, recoverablePayments, requireOrderAmount} from '../firebase-functions/razorpay.js';
 
 const secret = 'test-secret';
 const sign = (orderId, paymentId) => createHmac('sha256', secret).update(`${orderId}|${paymentId}`).digest('hex');
@@ -33,7 +34,8 @@ test('online course payment creates a server-priced order and unlocks access onl
   db.prepare('INSERT INTO courses(id,title,description,price) VALUES (?,?,?,?)').run('cheap', 'Cheap', 'Notes', 50);
   let created = 0;
   const gateway = {...razorpayGateway({keyId: 'rzp_test_key', keySecret: secret}),
-    createOrder: async ({amount}) => ({id: `order_${++created}`, amount, currency: 'INR'})};
+      createOrder: async ({amount}) => ({id: `order_${++created}`, amount, currency: 'INR'}),
+      capturedPayment: async () => null};
   const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'}), razorpay: gateway})
     .listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -64,6 +66,88 @@ test('online course payment creates a server-priced order and unlocks access onl
   assert.deepEqual({...order}, {payment_status: 'approved', payment: 'razorpay:pay_1', amount: 10000});
 });
 
+test('recoverable payments pick only abandoned or cancelled orders, newest first, with a bound', () => {
+  const orders = [
+    {id: 'a', status: 'created', createdAt: '2026-01-01'},
+    {id: 'b', status: 'paid', createdAt: '2026-01-02'},
+    {id: 'c', status: 'cancelled', createdAt: '2026-01-03'},
+  ];
+  assert.deepEqual(recoverablePayments(orders).map(order => order.id), ['c', 'a']);
+  const many = Array.from({length: 20}, (_, index) => ({id: index, status: 'created', created_at: `2026-02-${String(index + 1).padStart(2, '0')}`}));
+  const picked = recoverablePayments(many);
+  assert.equal(picked.length, 8);
+  assert.equal(picked[0].id, 19);
+});
+
+test('a captured payment whose confirmation never arrived is recovered without double charging', async t => {
+  const db = openDatabase(':memory:');
+  db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run('student', 'student');
+  db.prepare('INSERT INTO courses(id,title,description,price) VALUES (?,?,?,?)').run('one', 'Course one', 'Notes', 10000);
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  db.prepare('INSERT INTO ebooks(id,title,description,price,pages,pdf,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run('book', 'E-book', 'Notes', 7500, 1, Buffer.from(await pdf.save()), '2025-01-01');
+  const captured = new Set();
+  const gateway = fakeGateway({capturedPayment: async orderId =>
+    captured.has(orderId) ? {id: `pay_${orderId}`, status: 'captured'} : null});
+  const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'}), razorpay: gateway})
+    .listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
+  const request = (path, uid, method = 'GET', body) => fetch(`http://127.0.0.1:${server.address().port}/api${path}`,
+    {method, headers: {Authorization: `Bearer ${uid}`, 'Content-Type': 'application/json'},
+      body: body === undefined ? undefined : JSON.stringify(body)});
+
+  // The app died before /verify-payment, leaving the paid order stuck in 'created'.
+  assert.equal((await request('/create-order', 'student', 'POST', {courseId: 'one'})).status, 201);
+  const empty = await request('/recover-payments', 'student', 'POST');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), {recovered: 0, courses: 0, ebooks: 0});
+  assert.equal((await request('/courses/one', 'student')).status, 403);
+
+  captured.add('order_1');
+  const recovered = await request('/recover-payments', 'student', 'POST');
+  assert.deepEqual(await recovered.json(), {recovered: 1, courses: 1, ebooks: 0});
+  assert.equal((await request('/courses/one', 'student')).status, 200);
+  const order = db.prepare('SELECT payment_status, payment, amount FROM orders').get();
+  assert.deepEqual({...order}, {payment_status: 'approved', payment: 'razorpay:pay_order_1', amount: 10000});
+  assert.equal(db.prepare('SELECT status, payment_id FROM razorpay_orders').get().status, 'paid');
+  assert.deepEqual(await (await request('/recover-payments', 'student', 'POST')).json(),
+    {recovered: 0, courses: 0, ebooks: 0});
+
+  // A stuck-but-paid e-book order also recovers, including ones the client marked cancelled.
+  assert.equal((await request('/ebooks/book/razorpay-order', 'student', 'POST', {expectedAmount: 7500})).status, 201);
+  assert.equal((await request('/cancel-payment', 'student', 'POST', {orderId: 'order_2'})).status, 200);
+  captured.add('order_2');
+  assert.deepEqual(await (await request('/recover-payments', 'student', 'POST')).json(),
+    {recovered: 1, courses: 0, ebooks: 1});
+  assert.equal((await request('/ebooks/book/pages/1', 'student')).status, 200);
+});
+
+test('retrying a purchase after an unreported captured payment unlocks instead of charging twice', async t => {
+  const db = openDatabase(':memory:');
+  db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run('student', 'student');
+  db.prepare('INSERT INTO courses(id,title,description,price) VALUES (?,?,?,?)').run('one', 'Course one', 'Notes', 10000);
+  const captured = new Set();
+  const gateway = fakeGateway({capturedPayment: async orderId =>
+    captured.has(orderId) ? {id: `pay_${orderId}`, status: 'captured'} : null});
+  const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'}), razorpay: gateway})
+    .listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); db.close(); });
+  const request = (path, uid, method = 'GET', body) => fetch(`http://127.0.0.1:${server.address().port}/api${path}`,
+    {method, headers: {Authorization: `Bearer ${uid}`, 'Content-Type': 'application/json'},
+      body: body === undefined ? undefined : JSON.stringify(body)});
+
+  assert.equal((await request('/create-order', 'student', 'POST', {courseId: 'one'})).status, 201);
+  captured.add('order_1');
+  const retry = await request('/create-order', 'student', 'POST', {courseId: 'one'});
+  assert.equal(retry.status, 409);
+  assert.match((await retry.json()).error, /already own this course/);
+  assert.equal((await request('/courses/one', 'student')).status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM razorpay_orders').get().count, 1);
+});
+
 test('online payments report 503 when Razorpay is not configured', async t => {
   const db = openDatabase(':memory:');
   db.prepare('INSERT INTO users(uid,phone) VALUES (?,?)').run('student', 'student');
@@ -91,7 +175,8 @@ test('e-book online payments use the book price and unlock only for the verified
   }
   let created = 0;
   const gateway = {...razorpayGateway({keyId: 'rzp_test_key', keySecret: secret}),
-    createOrder: async ({amount}) => ({id: `ebook_order_${++created}`, amount, currency: 'INR'})};
+    createOrder: async ({amount}) => ({id: `ebook_order_${++created}`, amount, currency: 'INR'}),
+    capturedPayment: async () => null};
   const server = createApp({db, verifyToken: async uid => ({uid, phone: '+919000000001'}), razorpay: gateway})
     .listen(0, '127.0.0.1');
   await once(server, 'listening');

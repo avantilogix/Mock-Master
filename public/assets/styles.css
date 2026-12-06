@@ -1056,6 +1056,17 @@ form.course-chat-composer {
 .folder-manager { padding: clamp(1rem, 3vw, 1.5rem); }
 .folder-manager h2 { margin-top: 0; }
 .course-analytics-report { min-width: 0; }
+.course-analytics-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: .5rem 0 .75rem; }
+.course-analytics-toolbar h3 { margin: 0; font-size: 1.05rem; }
+.filter-toggle { position: relative; overflow: visible; }
+.filter-count {
+  position: absolute; top: -.45rem; right: -.45rem; min-width: 1.3rem; height: 1.3rem; padding: 0 .3rem;
+  border-radius: 999px; background: var(--accent); color: #fff; font-size: .72rem; font-weight: 700;
+  line-height: 1.3rem; text-align: center;
+}
+.course-analytics-filterbox { border: 1px solid var(--line); border-radius: 14px; padding: 1rem; margin: 0 0 1rem; background: var(--accent-soft); }
+.course-analytics-filters .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin: 0; }
+.course-analytics-filters .status { grid-column: 1 / -1; margin: 0; }
 .course-analytics-scroll { max-width: 100%; overflow-x: auto; }
 .course-analytics-table { width: 100%; min-width: 64rem; table-layout: auto; border-collapse: collapse; }
 .course-analytics-table th, .course-analytics-table td { padding: .65rem; text-align: left; white-space: nowrap; overflow-wrap: normal; border-bottom: 1px solid var(--line); }

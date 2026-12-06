@@ -7,10 +7,11 @@ export const razorpaySignature = (orderId, paymentId) =>
   createHmac('sha256', razorpaySecret).update(`${orderId}|${paymentId}`).digest('hex');
 
 // A Razorpay gateway that never contacts Razorpay: orders get sequential ids and amounts are echoed back.
-export function fakeGateway() {
+export function fakeGateway({capturedPayment} = {}) {
   let created = 0;
   return {...razorpayGateway({keyId: 'rzp_test_key', keySecret: razorpaySecret}),
-    createOrder: async ({amount}) => ({id: `order_${++created}`, amount, currency: 'INR'})};
+    createOrder: async ({amount}) => ({id: `order_${++created}`, amount, currency: 'INR'}),
+    capturedPayment: capturedPayment || (async () => null)};
 }
 
 // Runs the same two calls the browser makes: create the order, then verify the signed payment.

@@ -471,6 +471,13 @@ test.skip('legacy admin approval grants only the confirmed student access to the
   assert.deepEqual(await (await request(`${path}/reviews`)).json(), [{ name: 'Student', rating: 5, text: 'Helpful' }]);
   assert.equal((await request('/me', 'buyer', 'PUT', { name: 'A Student' })).status, 200);
   assert.deepEqual(await (await request(`${path}/reviews`)).json(), [{ name: 'A Student', rating: 5, text: 'Helpful' }]);
+  // Admin-authored messages are labelled "Admin", never with a student-style name.
+  assert.equal((await request(`${path}/messages`, 'admin', 'POST', { text: 'The first mock test is live now.' })).status, 204);
+  const community = await (await request(path, 'buyer')).json();
+  assert.deepEqual(community.messages, [
+    { name: 'A Student', text: 'Hello' },
+    { name: 'Admin', text: 'The first mock test is live now.' },
+  ]);
   assert.equal((await request('/support', 'buyer', 'POST', { text: 'Question about my course' })).status, 204);
   assert.equal((await request('/admin/support', 'other')).status, 403);
   assert.deepEqual(await (await request('/admin/support', 'admin')).json(),

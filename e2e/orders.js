@@ -26,21 +26,21 @@ export async function payCourse(request, courseId, headers, data = {}) {
 
 // Orders from before Razorpay-only checkout (manual UPI proof) can no longer be created through the API,
 // so tests that exercise them, such as admin review and analytics, write the finished row directly.
-export function legacyOrder({headers, course, status = 'approved', reference}) {
+export function legacyOrder({headers, course, status = 'approved', reference, note = ''}) {
   const phone = headers.Authorization.split('dummy:')[1];
   const uid = `dummy-${phone.slice(1)}`;
   const db = new DatabaseSync(databasePath());
   try {
     db.exec('PRAGMA busy_timeout=5000');
-    db.prepare('INSERT OR IGNORE INTO students (uid, phone) VALUES (?, ?)').run(uid, phone);
+    db.prepare('INSERT OR IGNORE INTO users (uid, phone) VALUES (?, ?)').run(uid, phone);
     const {price} = db.prepare('SELECT price FROM courses WHERE id=?').get(course);
     const id = `legacy-${uid}-${course}`;
     const now = new Date().toISOString();
     db.prepare(`INSERT INTO orders (id, uid, course, amount, original_amount, payment_status, transaction_ref, payment_note,
-      submitted_at, payment, reviewed_at, reviewed_by) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+      review_note, submitted_at, payment, reviewed_at, reviewed_by) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
       ON CONFLICT (uid, course) DO UPDATE SET payment_status=excluded.payment_status, transaction_ref=excluded.transaction_ref,
-        payment=excluded.payment, submitted_at=excluded.submitted_at`)
-      .run(id, uid, course, price, price, status, reference, now, status === 'approved' ? `manual:${id}` : null,
+        review_note=excluded.review_note, payment=excluded.payment, submitted_at=excluded.submitted_at`)
+      .run(id, uid, course, price, price, status, reference, note, now, status === 'approved' ? `manual:${id}` : null,
         status === 'approved' ? now : '', status === 'approved' ? 'admin' : '');
     return id;
   } finally {

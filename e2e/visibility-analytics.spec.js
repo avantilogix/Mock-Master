@@ -225,7 +225,11 @@ test('course-wise analytics show basic payments, readable mobile columns, search
       const headers = {Authorization: `Bearer dummy:+91${9700000000 + index}`};
       expect((await request.put('/api/me', {headers, data: {name: index === 0 ? 'Alpha Student' : `Student ${index}`, email: `student${index}@example.test`}})).status()).toBe(200);
       const id = await purchase(request, math, headers, index === 11 ? `MATH-${suffix}-0` : `MATH-${suffix}-${index}`, index < 12);
-      if (index === 13) expect((await request.post(`/api/admin/payments/${id}/reject`, {headers: admin, data: {note: 'Unverified reference'}})).status()).toBe(204);
+      if (index === 13) {
+        // Manual rejection is read-only through the API now, so the rejected state is written directly.
+        expect((await request.post(`/api/admin/payments/${id}/reject`, {headers: admin, data: {note: 'Unverified reference'}})).status()).toBe(410);
+        legacyOrder({headers, course: math, status: 'rejected', reference: `MATH-${suffix}-${index}`, note: 'Unverified reference'});
+      }
       if (index === 0) {
         firstOrder = id;
         await purchase(request, science, headers, `SCIENCE-${suffix}`);
@@ -238,28 +242,46 @@ test('course-wise analytics show basic payments, readable mobile columns, search
     const summary = label => page.locator('.course-analytics-report article').filter({has: page.getByRole('heading', {name: label, exact: true})});
     await expect(summary('Total Revenue')).toContainText(money(110000));
     await expect(page.locator('main').getByText(/refund|fees|partner share/i)).toHaveCount(0);
-    await expect(page.locator('.course-analytics-table th')).toHaveText(['Student Name', 'Email', 'Phone', 'Course Name',
+    await expect(page.locator('.course-analytics-table th')).toHaveText(['User Name', 'Email', 'Phone', 'Course Name',
       'Purchase Date', 'Amount Paid', 'Payment Status', 'Transaction ID']);
     await expect(page.locator('.course-analytics-table button')).toHaveCount(0);
+    const filterBadge = page.locator('.filter-count');
+    const openFilters = async () => {
+      await expect(page.locator('.course-analytics-filterbox')).toBeHidden();
+      await page.getByRole('button', {name: /^Filters/}).click();
+      await expect(page.getByRole('button', {name: 'Apply Filters'})).toBeVisible();
+    };
+    await expect(filterBadge).toBeHidden();
+    await openFilters();
     await page.getByLabel('Rows per page').selectOption('10');
     await page.getByRole('button', {name: 'Apply Filters'}).click();
+    await expect(page.locator('.course-analytics-filterbox')).toBeHidden();
+    await expect(filterBadge).toBeHidden();
     await expect(page.getByText(/Page 1 of 2/)).toBeVisible();
     await page.getByRole('button', {name: 'Next page'}).click();
     await expect(page.getByText(/Page 2 of 2/)).toBeVisible();
-    await page.getByLabel('Search students').fill('student0@example.test');
+    await openFilters();
+    await page.getByLabel('Search users').fill('student0@example.test');
     await page.getByRole('button', {name: 'Apply Filters'}).click();
+    await expect(filterBadge).toHaveText('1');
     await expect(page.locator('.course-analytics-table tbody tr')).toHaveCount(1);
     await expect(page.locator('.course-analytics-table')).toContainText('Alpha Student');
     await expect(summary('Total Revenue')).toContainText(money(10000));
-    await page.getByLabel('Search students').fill('');
+    await openFilters();
+    await page.getByLabel('Search users').fill('');
     await page.getByRole('button', {name: 'Apply Filters'}).click();
+    await expect(filterBadge).toBeHidden();
     await expect(summary('Total Revenue')).toContainText(money(110000));
+    await openFilters();
     await page.getByLabel('From date (IST)').fill('2000-01-01');
     await page.getByLabel('To date (IST)').fill('2000-01-31');
     await page.getByRole('button', {name: 'Apply Filters'}).click();
+    await expect(filterBadge).toHaveText('2');
     await expect(page.getByText('No payment records match these filters.')).toBeVisible();
-    await page.getByLabel('From date (IST)').fill('');
-    await page.getByLabel('To date (IST)').fill('');
+    await openFilters();
+    await page.getByRole('button', {name: 'Clear Filters'}).click();
+    await expect(filterBadge).toBeHidden();
+    await expect(summary('Total Revenue')).toContainText(money(110000));
     await page.getByLabel('Search courses', {exact: true}).fill('Science');
     await page.getByLabel('Select course', {exact: true}).selectOption(science);
     await expect(summary('Total Revenue')).toContainText(money(20000));
