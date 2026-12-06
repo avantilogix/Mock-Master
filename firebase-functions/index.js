@@ -2306,9 +2306,18 @@ function createApp() {
   api.get('/admin/support', async (_req, res) => {
     const tickets = (await queryCollection('tickets')).sort(byNewest).slice(0, 100);
     res.json(await Promise.all(tickets.map(async ticket => ({
+      id: ticket.id,
       phone: canonicalPhone(value(await db.collection('users').doc(ticket.uid).get())),
       text: ticket.text,
     }))));
+  });
+  api.delete('/admin/support/:id', async (req, res) => {
+    const ref = db.collection('tickets').doc(req.params.id);
+    await db.runTransaction(async transaction => {
+      if (!(await transaction.get(ref)).exists) fail(404, 'Support request not found.');
+      transaction.delete(ref);
+    });
+    res.sendStatus(204);
   });
   api.use((_req, res) => res.status(404).json({ error: 'API route not found.' }));
   app.use((error, _req, res, next) => {

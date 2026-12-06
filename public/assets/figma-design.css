@@ -437,6 +437,7 @@ body { background: linear-gradient(180deg, #edf6ff 0, var(--bg) 17rem, var(--bg)
   background: white;
 }
 .support-ticket + .support-ticket { margin-top: .65rem; }
+.support-ticket-header { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
 .support-phone { color: var(--accent-dark); font-weight: 800; text-decoration: none; }
 .support-ticket .entry-text { margin: 0; color: var(--ink); line-height: 1.55; white-space: pre-wrap; }
 .legal-list { display: grid; gap: .75rem; margin: 0; padding-left: 1.25rem; }

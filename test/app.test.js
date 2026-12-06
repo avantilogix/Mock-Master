@@ -480,8 +480,16 @@ test.skip('legacy admin approval grants only the confirmed student access to the
   ]);
   assert.equal((await request('/support', 'buyer', 'POST', { text: 'Question about my course' })).status, 204);
   assert.equal((await request('/admin/support', 'other')).status, 403);
-  assert.deepEqual(await (await request('/admin/support', 'admin')).json(),
-    [{ phone: users.get('buyer').phone, text: 'Question about my course' }]);
+  const supportInbox = await (await request('/admin/support', 'admin')).json();
+  assert.equal(supportInbox.length, 1);
+  assert.equal(supportInbox[0].phone, users.get('buyer').phone);
+  assert.equal(supportInbox[0].text, 'Question about my course');
+  assert.ok(supportInbox[0].id);
+  assert.equal((await request(`/admin/support/${supportInbox[0].id}`, 'other', 'DELETE')).status, 403);
+  assert.equal((await request('/admin/support/not-a-ticket', 'admin', 'DELETE')).status, 404);
+  assert.equal((await request(`/admin/support/${supportInbox[0].id}`, 'admin', 'DELETE')).status, 204);
+  assert.equal((await request(`/admin/support/${supportInbox[0].id}`, 'admin', 'DELETE')).status, 404);
+  assert.deepEqual(await (await request('/admin/support', 'admin')).json(), []);
   if (withPdf) {
     assert.equal((await request(pagePath, 'other')).status, 403);
     const page = await request(pagePath, 'buyer');
@@ -816,6 +824,23 @@ test('users manage a personal timetable that other users cannot see or change', 
   assert.equal((await request(`/timetable/mine/${id}`, 'asha', 'PUT', { ...session, title: 'Polity Mock Test' })).status, 204);
   assert.equal((await request(`/timetable/mine/${id}`, 'asha', 'DELETE')).status, 204);
   assert.deepEqual((await request('/timetable/mine', 'asha')).body.map(item => item.title), ['Maths']);
+});
+
+test('admins view and delete support requests that students cannot manage', async t => {
+  const users = new Map([['admin', { uid: 'admin', phone: '+919000000031' }], ['asha', { uid: 'asha', phone: '+919000000032' }]]);
+  const { server, request } = jsonServer(t, users);
+  await once(server, 'listening');
+  assert.equal((await request('/support', 'asha', 'POST', { text: 'Having a glitch' })).status, 204);
+  assert.equal((await request('/support', 'asha', 'POST', { text: 'Payment options not available' })).status, 204);
+  assert.equal((await request('/admin/support', 'asha')).status, 403);
+  const inbox = (await request('/admin/support', 'admin')).body;
+  assert.deepEqual(inbox.map(item => item.text), ['Payment options not available', 'Having a glitch']);
+  assert.ok(inbox.every(item => Number.isInteger(item.id) && item.phone === users.get('asha').phone));
+  assert.equal((await request(`/admin/support/${inbox[0].id}`, 'asha', 'DELETE')).status, 403);
+  assert.equal((await request('/admin/support/not-a-ticket', 'admin', 'DELETE')).status, 404);
+  assert.equal((await request(`/admin/support/${inbox[0].id}`, 'admin', 'DELETE')).status, 204);
+  assert.equal((await request(`/admin/support/${inbox[0].id}`, 'admin', 'DELETE')).status, 404);
+  assert.deepEqual((await request('/admin/support', 'admin')).body.map(item => item.text), ['Having a glitch']);
 });
 
 test('admins list published content with dates, edit it, and delete it safely', async t => {

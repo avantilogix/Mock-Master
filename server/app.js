@@ -1972,8 +1972,15 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const result = removers[managedType(req.params.type)](req.params.id);
     res.json({ deleted: !result?.archived, archived: Boolean(result?.archived) });
   });
-  api.get('/admin/support', (_req, res) => res.json(all(`SELECT s.phone, t.text FROM tickets t
+  api.get('/admin/support', (_req, res) => res.json(all(`SELECT t.id, s.phone, t.text FROM tickets t
     JOIN users s USING (uid) ORDER BY t.id DESC LIMIT 100`)));
+  api.delete('/admin/support/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || run('DELETE FROM tickets WHERE id=?', id).changes === 0) {
+      fail(404, 'Support request not found.');
+    }
+    res.sendStatus(204);
+  });
   api.use((_req, res) => res.status(404).json({ error: 'API route not found.' }));
   try {
     const assetLinks = JSON.parse(readFileSync(new URL('../public/.well-known/assetlinks.json', import.meta.url), 'utf8'));

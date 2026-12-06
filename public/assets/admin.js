@@ -831,17 +831,30 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
   }, 'Uploading…');
   setCourses(courseList);
   const supportRefresh = iconAction(button('', 'secondary icon-button refresh-action'), 'refresh', 'Refresh support requests');
+  const supportFeedback = status();
   const loadSupport = () => loadInto(inbox, ctx, async () => {
     const messages = await get('/admin/support');
-    inbox.replaceChildren(entries(messages, 'No support requests have arrived yet.', item =>
-      el('article', {class: 'support-ticket'},
-        el('a', {href: `tel:${item.phone || ''}`, class: 'support-phone'}, item.phone || 'User'),
-        el('p', {class: 'entry-text'}, item.text))));
+    inbox.replaceChildren(entries(messages, 'No support requests have arrived yet.', item => {
+      const remove = iconAction(button('', 'danger secondary'), 'trash', 'Delete support request');
+      remove.addEventListener('click', () => {
+        if (!window.confirm(`Delete this support request from ${item.phone || 'User'}? This cannot be undone.`)) return;
+        run(remove, supportFeedback, async () => {
+          await api(`/admin/support/${idPart(item.id)}`, {ctx, auth: true, method: 'DELETE'});
+          await loadSupport();
+          say(supportFeedback, 'Support request deleted.');
+        }, 'Deleting support request…');
+      });
+      return el('article', {class: 'support-ticket'},
+        el('div', {class: 'support-ticket-header'},
+          el('a', {href: `tel:${item.phone || ''}`, class: 'support-phone'}, item.phone || 'User'),
+          remove),
+        el('p', {class: 'entry-text'}, item.text));
+    }));
   });
   supportRefresh.addEventListener('click', loadSupport);
   main.append(panel('Upload a Study Book or Video', bookForm),
     panel('Publish Learning Resources', adminContentForm(post, () => refresh(), ctx)),
-    panel('Support Inbox', supportRefresh, inbox));
+    panel('Support Inbox', supportRefresh, inbox, supportFeedback));
   loadSupport();
   const panels = [...main.querySelectorAll(':scope > section.panel')];
   const sectionTitle = section => section.querySelector(':scope > h2')?.textContent || '';
