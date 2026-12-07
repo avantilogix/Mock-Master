@@ -724,13 +724,16 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
   const isVideo = () => contentType.value === 'video';
   const pdf = rule(el('input', {type: 'file', accept: pdfAccept, required: ''}), (_, control) => {
     const file = control.files[0];
-    if (!isVideo()) return /\.pdf$/i.test(file?.name || '') ? '' : 'Choose a PDF file.';
+    if (!isVideo()) {
+      return !/\.pdf$/i.test(file?.name || '') ? 'Choose a PDF file.' :
+        file.size > 25 * 1024 * 1024 ? 'Choose a PDF no larger than 25 MB.' : '';
+    }
     if (!videoType(file)) return 'Choose an MP4, WebM, or MOV video.';
     return file.size < 12 || file.size > maxVideoBytes ? 'Choose a non-empty video up to 300 MB.' : '';
   });
   const upload = button('Upload Book', null, 'submit');
   const bookStatus = status();
-  const fileField = field('PDF File', pdf, 'PDF files are converted into protected, watermarked pages.');
+  const fileField = field('PDF File', pdf, 'PDF up to 25 MB. Files are converted into protected, watermarked pages.');
   const fileHint = fileField.querySelector(`#${pdf.id}-hint`);
   const bookCovers = ctx.publishingMedia ? coverPicker(ctx) : null;
   contentType.addEventListener('change', () => {
@@ -739,7 +742,7 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
     pdf.dataset.label = isVideo() ? 'Video File' : 'PDF File';
     fileField.querySelector('label').textContent = pdf.dataset.label;
     fileHint.textContent = isVideo() ? 'MP4, WebM, or MOV, up to 300 MB. It will appear under the chosen chapter.' :
-      'PDF files are converted into protected, watermarked pages.';
+      'PDF up to 25 MB. Files are converted into protected, watermarked pages.';
     setButtonLabel(upload, isVideo() ? 'Upload Video' : 'Upload Book');
     if (bookCovers) {
       bookCovers.node.hidden = isVideo();

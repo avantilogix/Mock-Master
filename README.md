@@ -53,7 +53,7 @@ Startup has no fixed logo timer. Home-critical scripts are preloaded and share c
 
 E-books can have an optional, separate **Demo PDF**. Publish the paid e-book first, then open **Admin → E-Books → Add a Demo PDF** on its listed entry. Upload or replace a PDF up to 12 MB, preview it, or remove it without changing the paid book or its purchases. The **Demo** button appears beside the purchase/open action only when a demo is available. After signing in, anyone can view demo pages inside the app; the server sends watermarked page images, not the source PDF, and the demo viewer has no download button. E-books and learning-resource PDFs use a continuous, scrollable reader that loads protected pages as needed. As with other web readers, screenshots or saving rendered images cannot be completely prevented.
 
-Full paid e-book uploads and replacements accept PDFs up to 25 MB (25 × 1024 × 1024 bytes), with the existing 500-page limit. Demo PDFs and other PDF uploads retain their 12 MB limit.
+Full paid e-book uploads and replacements, and course study-book PDF uploads and replacements, accept PDFs up to 25 MB (25 × 1024 × 1024 bytes); e-books keep the existing 500-page limit. Demo PDFs and other PDF uploads retain their 12 MB limit.
 
 Approved e-book downloads export every page as a watermarked PDF, not the source PDF. Document processing allows four active jobs per server instance; additional reader/download jobs wait up to 20 seconds for a free slot instead of failing immediately when the reader is loading pages.
 Each exported page is embedded immediately so its decoded pixels can be released before rendering the next page, avoiding memory growth proportional to the book's page count.

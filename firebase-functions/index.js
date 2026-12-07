@@ -306,6 +306,16 @@ function createApp() {
       next();
     },
   ];
+  // Course study books share the e-book size budget; smaller admin uploads keep the 12 MB parser.
+  const bookRaw = [
+    express.raw({type: 'application/octet-stream', limit: '25mb', inflate: false}),
+    (req, _res, next) => {
+      if (Buffer.isBuffer(req.body) && req.body.length > 25 * 1024 * 1024) {
+        fail(413, 'Choose a PDF no larger than 25 MB.');
+      }
+      next();
+    },
+  ];
   const limit = max => rateLimit({
     windowMs: 60_000,
     limit: max,
@@ -2058,7 +2068,7 @@ function createApp() {
     await bucket.file(pdfFile).delete({ignoreNotFound: true});
     res.sendStatus(204);
   });
-  api.post('/admin/courses/:id/books', raw, async (req, res) => {
+  api.post('/admin/courses/:id/books', bookRaw, async (req, res) => {
     const { id: courseId } = await course(req.params.id);
     const id = randomUUID();
     const title = text(req.query.title, 'Title', 120);
@@ -2092,7 +2102,7 @@ function createApp() {
     }
     res.status(201).json({ id, pages });
   });
-  api.put('/admin/courses/:id/books/:bookId', raw, async (req, res) => {
+  api.put('/admin/courses/:id/books/:bookId', bookRaw, async (req, res) => {
     const { id: courseId } = await course(req.params.id);
     const ref = db.collection('books').doc(req.params.bookId);
     const existing = value(await ref.get());

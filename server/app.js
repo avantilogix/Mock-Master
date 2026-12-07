@@ -132,6 +132,16 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       next();
     },
   ];
+  // Course study books share the e-book size budget; smaller admin uploads keep the 12 MB parser.
+  const bookRaw = [
+    express.raw({type: 'application/octet-stream', limit: '25mb', inflate: false}),
+    (req, _res, next) => {
+      if (Buffer.isBuffer(req.body) && req.body.length > 25 * 1024 * 1024) {
+        fail(413, 'Choose a PDF no larger than 25 MB.');
+      }
+      next();
+    },
+  ];
   const limit = max => rateLimit({
     windowMs: 60_000, limit: max, standardHeaders: 'draft-8', legacyHeaders: false,
     message: { error: 'Too many requests. Wait a minute and try again.' },
@@ -1616,7 +1626,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     run('DELETE FROM free_materials WHERE id=?', req.params.id);
     res.sendStatus(204);
   });
-  api.post('/admin/courses/:id/books', raw, async (req, res) => {
+  api.post('/admin/courses/:id/books', bookRaw, async (req, res) => {
     const { id: courseId } = course(req.params.id);
     const id = randomUUID();
     const title = text(req.query.title, 'Title', 120);
@@ -1634,7 +1644,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     });
     res.status(201).json({ id, pages });
   });
-  api.put('/admin/courses/:id/books/:bookId', raw, async (req, res) => {
+  api.put('/admin/courses/:id/books/:bookId', bookRaw, async (req, res) => {
     const { id: courseId } = course(req.params.id);
     const book = one('SELECT id, course, folder_id AS folderId FROM books WHERE id=? AND course=?',
       req.params.bookId, courseId);

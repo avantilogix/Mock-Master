@@ -365,6 +365,19 @@ test.skip('legacy admin approval grants only the confirmed student access to the
     const managedBook = (await (await request('/admin/published', 'admin')).json()).books[0];
     assert.deepEqual([managedBook.title, managedBook.subject, managedBook.chapter, managedBook.pages],
       ['Updated Guide', 'Mathematics', 'Chapter 2', 2]);
+    // Course study books accept PDFs up to 25 MB; anything larger is rejected before processing.
+    const largePdf = await PDFDocument.create();
+    largePdf.addPage();
+    await largePdf.attach(new Uint8Array(13 * 1024 * 1024), 'padding.bin');
+    const largeBytes = Buffer.from(await largePdf.save());
+    assert.ok(largeBytes.length > 12 * 1024 * 1024 && largeBytes.length < 25 * 1024 * 1024);
+    const largeUpload = await request(`/admin${path}/books?title=Big%20Guide&folderId=${folder.id}`, 'admin', 'POST',
+      largeBytes, {'Content-Type': 'application/octet-stream'});
+    assert.equal(largeUpload.status, 201);
+    const oversized = await request(`/admin${path}/books?title=Too%20Big&folderId=${folder.id}`, 'admin', 'POST',
+      Buffer.alloc(26 * 1024 * 1024, 1), {'Content-Type': 'application/octet-stream'});
+    assert.equal(oversized.status, 413);
+    assert.equal((await request(`/admin/published/books/${(await largeUpload.json()).id}`, 'admin', 'DELETE')).status, 204);
     const workspace = await (await request(`/admin${path}/workspace?kind=content`, 'admin')).json();
     assert.equal(workspace.items.find(item => item.id === bookId).folderId, folder.id);
     assert.equal((await request(pagePath, 'buyer')).status, 403);

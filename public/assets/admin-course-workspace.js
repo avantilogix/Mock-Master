@@ -165,14 +165,17 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
         const pdf = rule(el('input', {type: 'file', accept: '.pdf,application/pdf', required: ''}),
           (_, control) => {
             const file = control.files[0];
-            if (type.value === 'pdf') return /\.pdf$/i.test(file?.name || '') ? '' : 'Choose a PDF file.';
+            if (type.value === 'pdf') {
+              return !/\.pdf$/i.test(file?.name || '') ? 'Choose a PDF file.' :
+                file.size > 25 * 1024 * 1024 ? 'Choose a PDF no larger than 25 MB.' : '';
+            }
             if (!videoType(file)) return 'Choose an MP4, WebM, or MOV video.';
             return file.size < 12 || file.size > maxVideoBytes ? 'Choose a non-empty video up to 300 MB.' : '';
           });
         const covers = ctx.publishingMedia ? coverPicker(ctx) : null;
         const upload = button('Upload PDF to Folder', null, 'submit');
         const uploadFeedback = status();
-        const fileField = field('PDF File', pdf, 'PDF pages are protected and watermarked.');
+        const fileField = field('PDF File', pdf, 'PDF up to 25 MB. Pages are protected and watermarked.');
         type.addEventListener('change', () => {
           const video = type.value === 'video';
           pdf.value = '';
@@ -180,7 +183,7 @@ export function showAdminCourseWorkspace(main, ctx, courseId) {
           pdf.dataset.label = video ? 'Video File' : 'PDF File';
           fileField.querySelector('label').textContent = pdf.dataset.label;
           fileField.querySelector(`#${pdf.id}-hint`).textContent = video ?
-            'MP4, WebM, or MOV, up to 300 MB.' : 'PDF pages are protected and watermarked.';
+            'MP4, WebM, or MOV, up to 300 MB.' : 'PDF up to 25 MB. Pages are protected and watermarked.';
           setButtonLabel(upload, video ? 'Upload Video to Folder' : 'Upload PDF to Folder');
           if (covers) {
             covers.node.hidden = video;

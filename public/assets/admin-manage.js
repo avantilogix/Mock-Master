@@ -154,8 +154,8 @@ function types({ctx, rupeeInput, toPaise, questionData, priceHint, courses}) {
         const fields = chapterFields(item);
         const pdf = rule(el('input', {type: 'file', accept: '.pdf,application/pdf'}), (_, control) => {
           const file = control.files[0];
-          return file && (!/\.pdf$/i.test(file.name) || file.size > 12 * 1024 * 1024) ?
-            'Choose a PDF no larger than 12 MB.' : '';
+          return file && (!/\.pdf$/i.test(file.name) || file.size > 25 * 1024 * 1024) ?
+            'Choose a PDF no larger than 25 MB.' : '';
         });
         fields.fields.push(field('Replace PDF File (optional)', pdf,
           `Current PDF: ${plural(item.pages, 'page')}. Leave blank to keep the existing file.`));
