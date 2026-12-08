@@ -5,6 +5,7 @@ import {legacyOrder, payCourse} from './orders.js';
 const admin = {Authorization: 'Bearer dummy:+919999999999'};
 const student = {Authorization: 'Bearer dummy:+919876543210'};
 const savedMessage = /(?:Saved|Already saved) in Downloads → Saved on this device/;
+const resultSavedMessage = /(?:Result saved in Downloads\. Open Downloads to view it\.|Result is already saved in Downloads\.)/;
 const money = value => new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(value / 100);
 
 function monitor(page) {
@@ -170,7 +171,7 @@ test('live visibility keeps schedules, active submissions, saved results and adm
     await submitExam(learner);
     await expect(learner.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
     await learner.getByRole('button', {name: 'Download Result PDF', exact: true}).click();
-    await expect(learner.getByText(savedMessage)).toBeVisible();
+    await expect(learner.getByText(resultSavedMessage)).toBeVisible();
     await learner.getByRole('button', {name: 'Download Question Paper', exact: true}).click();
     await expect(learner.getByText(savedMessage)).toBeVisible();
     await learner.goto('/#progress');
@@ -178,7 +179,7 @@ test('live visibility keeps schedules, active submissions, saved results and adm
     await expect(trendBar).toBeVisible();
     expect((await trendBar.boundingBox()).height).toBeGreaterThan(2);
     await learner.getByRole('button', {name: `Download ${active} result`, exact: true}).click();
-    await expect(learner.getByText(/Already saved in Downloads/)).toBeVisible();
+    await expect(learner.getByText('Result is already saved in Downloads.')).toBeVisible();
     await learner.goto('/#downloads');
     await expect(learner.locator('.download-row').filter({hasText: `${active} - Result`})).toHaveCount(1);
     await learner.locator('.download-row').filter({hasText: `${active} - Result`})

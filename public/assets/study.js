@@ -1,7 +1,7 @@
 import {coverGallery} from './publishing-media.js';
 import {api} from './services.js';
 import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
-import {downloadMessage, downloadQuestionPaper, saveResultDownload, saveControl} from './saved-content.js?v=formatted-test-pdfs-v1';
+import {downloadMessage, downloadQuestionPaper, resultDownloadMessage, saveResultDownload, saveControl} from './saved-content.js?v=formatted-test-pdfs-v1';
 import {backLink, button, el, empty, heading, icon, iconAction, idPart, link, loadInto, run, say, status} from './ui.js?v=merge-resolved-v1';
 
 const protectedGet = (ctx, path, image = false) => api(path, {ctx, auth: true, image});
@@ -341,8 +341,8 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
         });
         if (resultButton) {
           resultButton.addEventListener('click', () => run(resultButton, feedback, async () => {
-              say(feedback, downloadMessage(await saveResultDownload(ctx, result.attemptId, test.title)));
-            }, 'Saving result to this device…'));
+              say(feedback, resultDownloadMessage(await saveResultDownload(ctx, result.attemptId, test.title)));
+            }, 'Saving result in Downloads…'));
         }
         if (paperButton) {
           paperButton.addEventListener('click', () => run(paperButton, feedback, async () => {

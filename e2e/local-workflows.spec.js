@@ -2668,12 +2668,17 @@ for (const [layout, live, width] of [['mobile mock', false, 390], ['mobile live'
     await submitExam(page);
     await expect(page.getByRole('heading', {name: 'Your Result', exact: true})).toBeVisible();
     const downloadResult = page.getByRole('button', {name: 'Download Result PDF', exact: true});
+    const resultDeviceDownloads = [];
+    const recordResultDeviceDownload = item => resultDeviceDownloads.push(item.suggestedFilename());
+    page.on('download', recordResultDeviceDownload);
     for (let repeat = 0; repeat < 2; repeat++) {
       await downloadResult.click();
-      await expect(page.getByText(/(?:Saved|Already saved) in Downloads → Saved on this device/)).toBeVisible();
-      await expect(page.getByText('Preparing result PDF…', {exact: true})).toHaveCount(0);
+      await expect(page.getByText(/(?:Result saved in Downloads\. Open Downloads to view it\.|Result is already saved in Downloads\.)/)).toBeVisible();
+      await expect(page.getByText('Saving result in Downloads…', {exact: true})).toHaveCount(0);
       await expect(downloadResult).toBeEnabled();
+      expect(resultDeviceDownloads).toEqual([]);
     }
+    page.off('download', recordResultDeviceDownload);
     await page.getByRole('button', {name: 'Download Question Paper', exact: true}).click();
     await expect(page.getByText(/Saved in Downloads → Saved on this device/)).toBeVisible();
     await page.locator('#nav').getByRole('link', {name: 'Downloads', exact: true}).click();

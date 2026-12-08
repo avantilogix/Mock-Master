@@ -210,7 +210,7 @@ async function exportSavedToDevice(ctx, item, saved, onProgress) {
   if (blob instanceof Blob) await exportToDevice(blob, item.title);
 }
 
-export async function saveDownload(ctx, item, onProgress) {
+export async function saveDownload(ctx, item, onProgress, {deviceExport = true} = {}) {
   if (!ctx.user?.uid) throw new Error('Sign in before saving content.');
   if (item.type === 'ebook') {
     const book = await currentEbook(ctx, item.id);
@@ -225,25 +225,29 @@ export async function saveDownload(ctx, item, onProgress) {
       await removeSaved(ctx.user.uid, existing.type, existing.id);
       await saveContent(ctx, item, onProgress);
       const saved = (await savedItems(ctx.user.uid)).find(entry => entry.type === item.type && entry.id === item.id);
-      await exportSavedToDevice(ctx, item, saved, onProgress);
+      if (deviceExport) await exportSavedToDevice(ctx, item, saved, onProgress);
       return true;
     }
     await validateAccess(ctx, existing);
     for (let page = 1; page <= existing.parts; page++) await savedPart(existing, page);
-    await exportSavedToDevice(ctx, item, existing, onProgress);
+    if (deviceExport) await exportSavedToDevice(ctx, item, existing, onProgress);
     return false;
   }
   await saveContent(ctx, item, onProgress);
   const saved = (await savedItems(ctx.user.uid)).find(entry => entry.type === item.type && entry.id === item.id);
-  await exportSavedToDevice(ctx, item, saved, onProgress);
+  if (deviceExport) await exportSavedToDevice(ctx, item, saved, onProgress);
   return true;
 }
 
 export function saveResultDownload(ctx, attemptId, title) {
   const path = `/attempts/${encodeURIComponent(attemptId)}/result.pdf`;
   return saveDownload(ctx, {type: 'test-result-pdf', id: `result-${attemptId}`, title: `${title} - Result`,
-    downloadPath: path, validatePath: path, updatedAt: 'formatted-result-v1'});
+    downloadPath: path, validatePath: path, updatedAt: 'formatted-result-v1'}, undefined, {deviceExport: false});
 }
+
+export const resultDownloadMessage = saved => saved ?
+  'Result saved in Downloads. Open Downloads to view it.' :
+  'Result is already saved in Downloads.';
 
 export function savePdfDownload(ctx, path, title, updatedAt) {
   return saveDownload(ctx, {type: 'document-pdf', id: path, title, downloadPath: path, validatePath: path, updatedAt});

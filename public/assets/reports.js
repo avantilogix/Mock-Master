@@ -1,5 +1,5 @@
 import {api} from './services.js';
-import {downloadMessage, saveResultDownload, saveControl} from './saved-content.js?v=formatted-test-pdfs-v1';
+import {downloadMessage, resultDownloadMessage, saveResultDownload, saveControl} from './saved-content.js?v=formatted-test-pdfs-v1';
 import {pdfReader} from './ebooks.js?v=pdf-pinch-pan-v1';
 import {importQuestionReview, manualQuestions} from './manual-questions.js?v=bilingual-import-v1';
 import {subjectQuestionManager} from './question-sections.js?v=subject-import-label-v1';
@@ -84,8 +84,8 @@ function resultDownloadButton(ctx, attempt) {
   control.title = 'Download Result PDF';
   const feedback = status();
   control.addEventListener('click', () => run(control, feedback, async () => {
-    say(feedback, downloadMessage(await saveResultDownload(ctx, attempt.id, attempt.title)));
-  }, 'Preparing result…'));
+    say(feedback, resultDownloadMessage(await saveResultDownload(ctx, attempt.id, attempt.title)));
+  }, 'Saving result in Downloads…'));
   return el('div', {class: 'attempt-download'}, control, feedback);
 }
 

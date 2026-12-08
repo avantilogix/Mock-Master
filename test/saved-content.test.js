@@ -43,11 +43,21 @@ function fakeIndexedDB() {
   };
 }
 
-test('saving an older result again replaces its cached summary with the reviewed PDF', async t => {
+test('result PDFs stay in app Downloads and refresh their cached summary', async t => {
   const oldDB = globalThis.indexedDB;
   const oldFetch = globalThis.fetch;
-  t.after(() => { globalThis.indexedDB = oldDB; globalThis.fetch = oldFetch; });
+  const oldWindow = globalThis.window;
+  const oldDocument = globalThis.document;
+  t.after(() => {
+    globalThis.indexedDB = oldDB;
+    globalThis.fetch = oldFetch;
+    globalThis.window = oldWindow;
+    globalThis.document = oldDocument;
+  });
   globalThis.indexedDB = fakeIndexedDB();
+  let deviceExports = 0;
+  globalThis.window = {MissionSelectionDownloads: {begin() { deviceExports++; }}};
+  globalThis.document = {};
   let contents = 'old summary';
   globalThis.fetch = async () => new Response(contents, {headers: {'Content-Type': 'application/pdf'}});
   const ctx = {user: {uid: 'buyer', getIdToken: async () => 'token'}, current: () => true};
@@ -58,6 +68,7 @@ test('saving an older result again replaces its cached summary with the reviewed
   const saved = await openSaved(ctx, 'test-result-pdf', 'result-attempt');
   assert.equal(await (await savedPart(saved, 1)).text(), contents);
   assert.equal(await saveResultDownload(ctx, 'attempt', 'Test'), false);
+  assert.equal(deviceExports, 0);
 });
 
 test('saving an older question paper replaces its cached PDF with the new layout', async t => {
