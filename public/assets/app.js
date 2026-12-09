@@ -572,7 +572,8 @@ function showProfile(ctx, socialFooter) {
       profileAction('info', 'About Us', 'Learn about Mission Selection', '#about'),
       profileAction('admin', 'Privacy Policy', 'How your account and learning data are used', '#privacy'),
       profileAction('files', 'Terms & Conditions', 'Purchase, content, community, and account rules', '#terms'),
-      profileAction('files', 'Copyright Policy', 'Rights and permitted use of learning content', '#copyright'))));
+      profileAction('files', 'Copyright Policy', 'Rights and permitted use of learning content', '#copyright'),
+      profileAction('info', 'Contact Support', 'Get help from the Mission Selection support team', '#support'))));
   main.append(passwordDialog, disableDialog, deletion.dialog);
   accountEditor.replaceChildren(form);
   showSavedName();
