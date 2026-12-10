@@ -2049,6 +2049,28 @@ test('Home and admin hide only the removed shortcuts', async ({page}) => {
   await expect(page.getByRole('button', {name: /Course Payments/})).toBeVisible();
 });
 
+test('upcoming free test shows the scheduled IST opening time', async ({page, request}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  const admin = {Authorization: 'Bearer dummy:+919999999999'};
+  const created = await request.post('/api/admin/free-tests', {headers: admin, data: {
+    title: 'Scheduled free test', questions: [{prompt: 'One?', options: ['A', 'B'], answer: 0}],
+    live: true, startsAt: '2099-12-11T08:00:00', expiresAt: '2099-12-11T10:00:00',
+    durationMinutes: 60, attemptsLimit: 2,
+  }});
+  expect(created.status()).toBe(201);
+  const {id} = await created.json();
+  try {
+    await signIn(page);
+    await page.goto('/#free-tests');
+    await page.locator(`a[href="#test/free-tests/${id}"]`).click();
+    await expect(page.getByText('This live test opens on 11/12/2099, 8:00:00 am.')).toBeVisible();
+    await page.getByRole('button', {name: 'Try Again'}).click();
+    await expect(page.getByText('This live test opens on 11/12/2099, 8:00:00 am.')).toBeVisible();
+  } finally {
+    await request.delete(`/api/admin/published/tests/${id}`, {headers: admin});
+  }
+});
+
 test('free tests reuse manual and imported questions and respect publication', async ({page, request}) => {
   await page.setViewportSize({width: 390, height: 844});
   const suffix = Date.now();

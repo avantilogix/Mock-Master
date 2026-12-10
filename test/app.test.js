@@ -1121,6 +1121,32 @@ test('live test schedule is stored and returned in a stable IST-derived instant'
   assert.equal(row.expires_at, '2026-11-25T15:30:00.000Z');
 });
 
+test('upcoming free tests show the admin-scheduled IST time to students', async t => {
+  const users = new Map([
+    ['student', {uid: 'student', phone: '+919000000043'}],
+    ['admin', {uid: 'admin', phone: '+919000000044'}],
+  ]);
+  const {server, request, db} = jsonServer(t, users);
+  await once(server, 'listening');
+  for (const [startsAt, expectedInstant, expectedMessage] of [
+    ['2099-12-11T08:00:00', '2099-12-11T02:30:00.000Z', '11/12/2099, 8:00:00 am'],
+    ['2099-12-11T00:15:00', '2099-12-10T18:45:00.000Z', '11/12/2099, 12:15:00 am'],
+  ]) {
+    const created = await request('/admin/free-tests', 'admin', 'POST', {
+      title: 'Scheduled free test', questions, live: true, startsAt,
+      expiresAt: '2099-12-12T08:00:00', durationMinutes: 60, attemptsLimit: 2,
+    });
+    assert.equal(created.status, 201);
+    const id = created.body.id;
+    assert.equal(db.prepare('SELECT starts_at FROM tests WHERE id=?').get(id).starts_at, expectedInstant);
+    const locked = await request(`/tests/${id}`, 'student');
+    assert.equal(locked.status, 423);
+    assert.equal(locked.body.error, `This live test opens on ${expectedMessage}.`);
+    assert.equal((await request(`/tests/${id}/start`, 'student', 'POST')).status, 423);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM exam_sessions WHERE test=?').get(id).count, 0);
+  }
+});
+
 test('practice tests allow repeated attempts without a live attempt limit', async t => {
   const users = new Map([
     ['buyer', { uid: 'buyer', phone: '+919000000051' }],

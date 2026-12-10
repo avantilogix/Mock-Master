@@ -1256,7 +1256,8 @@ function createApp() {
     const starts = Date.parse(item.startsAt);
     const expires = Date.parse(item.expiresAt);
     if (item.live && Number.isFinite(starts) && now < starts) {
-      fail(423, `This live test opens on ${new Date(starts).toLocaleString('en-IN')}.`);
+      const timeZone = item.course === FREE_TEST_COURSE_ID ? {timeZone: 'Asia/Kolkata'} : undefined;
+      fail(423, `This live test opens on ${new Date(starts).toLocaleString('en-IN', timeZone)}.`);
     }
     const limited = Boolean(item.live) && (!Number.isFinite(expires) || now <= expires);
     const attemptsLimit = item.live ? (item.attemptsLimit || 2) : Infinity;

@@ -960,7 +960,10 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const now = Date.now();
     const starts = Date.parse(row.starts_at);
     const expires = Date.parse(row.expires_at);
-    if (row.live && Number.isFinite(starts) && now < starts) fail(423, `This live test opens on ${new Date(starts).toLocaleString('en-IN')}.`);
+    if (row.live && Number.isFinite(starts) && now < starts) {
+      const timeZone = row.course === FREE_TEST_COURSE_ID ? {timeZone: 'Asia/Kolkata'} : undefined;
+      fail(423, `This live test opens on ${new Date(starts).toLocaleString('en-IN', timeZone)}.`);
+    }
     const limited = row.live && (!Number.isFinite(expires) || now <= expires);
     const attemptsLimit = row.live ? (row.attempts_limit || 2) : Infinity;
     if (limited && attempts >= attemptsLimit) fail(409,
