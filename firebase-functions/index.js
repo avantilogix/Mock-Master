@@ -1495,7 +1495,7 @@ function createApp() {
     for (const entry of rankFirstAttempts(snapshots)) {
       const student = value(await db.collection('users').doc(entry.uid).get());
       const name = student?.name || 'Student';
-      rows.push({rank: entry.rank, name: entry.uid === req.user.uid ? name : `${name.slice(0, 1)}.`,
+      rows.push({rank: entry.rank, name,
         score: entry.score, maxMarks: entry.maxMarks, elapsedSeconds: entry.elapsedSeconds,
         attempts: snapshots.filter(attempt => attempt.uid === entry.uid).length,
         isCurrentUser: entry.uid === req.user.uid});

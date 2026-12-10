@@ -131,7 +131,7 @@ Create a course with a price, then add mock tests and e-books from the admin por
 
 In a course's **Course Workspace**, create a folder under **Course Content** and upload a protected study PDF or a chapter video directly to it. Use **Edit Folder** to change its name or parent, or **Delete Folder** to delete it after confirmation. Deletion also permanently removes its subfolders, books, and videos. Under **Mock Tests**, create a folder and choose **Import Questions to Folder** to open the existing test publisher with that destination selected; import a PDF, DOCX, or TXT question file, review it, and publish. Existing books, videos, and mock tests can still be published through their usual admin forms and moved into folders from the workspace.
 
-Chapter is optional for uploads inside a course folder. If left blank, the file appears directly inside its subject; named chapters still appear as folders. A student's first completed score is shown beside the test's start button. Live-test leaderboards and ranked result exports use each student's first completed attempt within the live window; later attempts remain in Progress Reports and do not change that rank.
+Chapter is optional for uploads inside a course folder. If left blank, the file appears directly inside its subject; named chapters still appear as folders. A student's first completed score is shown beside the test's start button. Live-test leaderboards show participants' full names. Leaderboards and ranked result exports use each student's first completed attempt within the live window; later attempts remain in Progress Reports and do not change that rank.
 
 ### Course/test visibility and course-wise analytics
 

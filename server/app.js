@@ -1123,7 +1123,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       FROM attempts a JOIN users s ON s.uid=a.uid WHERE a.test=? AND a.created_at<=?`, row.id, row.expires_at);
     const rows = rankFirstAttempts(attempts).map(entry => {
       return {
-        rank: entry.rank, name: entry.uid === req.user.uid ? entry.name : `${entry.name.slice(0, 1)}.` || 'Student',
+        rank: entry.rank, name: entry.name,
         score: entry.score, maxMarks: entry.maxMarks, elapsedSeconds: entry.elapsedSeconds,
         attempts: attempts.filter(item => item.uid === entry.uid).length,
         isCurrentUser: entry.uid === req.user.uid,

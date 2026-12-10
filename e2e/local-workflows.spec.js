@@ -449,7 +449,11 @@ test('test series folders preserve first attempt scores without an Attempts butt
     ],
   }}));
   await page.route('**/api/tests/live-test/leaderboard', route => route.fulfill({json: {
-    title: 'Finished live', expiresAt: '2020-01-01T11:00:00Z', participants: 0, rows: [],
+    title: 'Finished live', expiresAt: '2020-01-01T11:00:00Z', participants: 2,
+    rows: [
+      {rank: 1, name: 'Bhavin Patel', score: 4, maxMarks: 4, elapsedSeconds: 60, attempts: 1, isCurrentUser: false},
+      {rank: 2, name: 'Aarav Sharma', score: 3, maxMarks: 4, elapsedSeconds: 90, attempts: 1, isCurrentUser: true},
+    ],
   }}));
   await signIn(page);
   await page.goto('/#test-series');
@@ -496,6 +500,9 @@ test('test series folders preserve first attempt scores without an Attempts butt
   }
   await live.getByRole('link', {name: 'Leaderboard'}).click();
   await expect(page.getByRole('heading', {name: 'Final Rankings'})).toBeVisible();
+  await expect(page.locator('.leaderboard-podium')).toContainText('Bhavin Patel');
+  await expect(page.locator('.leaderboard-list')).toContainText('Bhavin Patel');
+  await expect(page.locator('.leaderboard-list')).toContainText('Aarav Sharma (You)');
 });
 
 test('video tiles use compact previews and an accessible landscape icon', async ({page}) => {

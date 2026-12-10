@@ -1207,7 +1207,7 @@ test('accounts must have first name, last name, mobile and email before using th
   assert.equal((await request('/my-courses', 'solanki')).status, 200);
 });
 
-test('live leaderboard is private, rank ordered, and locked until expiry', async t => {
+test('live leaderboard shows full names, ranks first attempts, and is locked until expiry', async t => {
   const db = openDatabase(':memory:');
   const users = new Map([
     ['one', {uid: 'one', phone: '+919000000061'}],
@@ -1217,8 +1217,8 @@ test('live leaderboard is private, rank ordered, and locked until expiry', async
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(() => {db.close(); resolve();})));
   const base = `http://127.0.0.1:${server.address().port}/api`;
-  db.prepare('INSERT INTO users (uid,phone,name) VALUES (?,?,?)').run('one', users.get('one').phone, 'Aarav');
-  db.prepare('INSERT INTO users (uid,phone,name) VALUES (?,?,?)').run('two', users.get('two').phone, 'Bhavin');
+  db.prepare('INSERT INTO users (uid,phone,name) VALUES (?,?,?)').run('one', users.get('one').phone, 'Aarav Sharma');
+  db.prepare('INSERT INTO users (uid,phone,name) VALUES (?,?,?)').run('two', users.get('two').phone, 'Bhavin Patel');
   db.prepare('INSERT INTO courses (id,title,description,price) VALUES (?,?,?,?)').run('c', 'Live', 'Live', 100);
   db.prepare(`INSERT INTO tests (id,course,title,questions,live,starts_at,expires_at,duration_minutes)
     VALUES (?,?,?,?,?,?,?,?)`).run('t', 'c', 'Final Live', JSON.stringify([{prompt:'A?', options:['A','B'], answer:0}]),
@@ -1239,11 +1239,17 @@ test('live leaderboard is private, rank ordered, and locked until expiry', async
   assert.equal(response.status, 200);
   const board = await response.json();
   assert.equal(board.rows[0].rank, 1);
+  assert.equal(board.rows[0].name, 'Aarav Sharma');
   assert.equal(board.rows[0].isCurrentUser, true);
-  assert.equal(board.rows[1].name, 'B.');
+  assert.equal(board.rows[1].name, 'Bhavin Patel');
+  assert.equal(board.rows[1].isCurrentUser, false);
   assert.equal(board.rows[1].score, 2);
   assert.equal(board.rows[1].attempts, 2);
   assert.equal(JSON.stringify(board).includes('+919000000062'), false);
+  const otherBoard = await (await fetch(`${base}/tests/t/leaderboard`, {headers:{Authorization:'Bearer two'}})).json();
+  assert.equal(otherBoard.rows[0].name, 'Aarav Sharma');
+  assert.equal(otherBoard.rows[0].isCurrentUser, false);
+  assert.equal(otherBoard.mine.name, 'Bhavin Patel');
   const details = await (await fetch(`${base}/courses/c`, {headers:{Authorization:'Bearer two'}})).json();
   assert.deepEqual(details.tests[0].firstAttempt, {score: 2, maxMarks: 6});
   const progress = await (await fetch(`${base}/progress`, {headers:{Authorization:'Bearer two'}})).json();
