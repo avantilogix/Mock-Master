@@ -1147,6 +1147,44 @@ test('upcoming free tests show the admin-scheduled IST time to students', async 
   }
 });
 
+test('upcoming course tests show the admin-scheduled IST time to enrolled students', async t => {
+  const users = new Map([
+    ['student', {uid: 'student', phone: '+919000000045'}],
+    ['admin', {uid: 'admin', phone: '+919000000046'}],
+  ]);
+  const {server, request, db} = jsonServer(t, users);
+  await once(server, 'listening');
+  const course = await request('/admin/courses', 'admin', 'POST',
+    {title: 'Mock test course', description: 'Timing check', price: 10000});
+  assert.equal(course.status, 201);
+  const courseId = course.body.id;
+  for (const [startsAt, expectedInstant, expectedMessage] of [
+    ['2099-12-11T18:00:00', '2099-12-11T12:30:00.000Z', '11/12/2099, 6:00:00 pm'],
+    ['2099-12-11T00:15:00', '2099-12-10T18:45:00.000Z', '11/12/2099, 12:15:00 am'],
+  ]) {
+    const created = await request(`/admin/courses/${courseId}/tests`, 'admin', 'POST', {
+      title: 'Scheduled mock test', questions, live: true, startsAt,
+      expiresAt: '2099-12-12T20:00:00', durationMinutes: 60, attemptsLimit: 2,
+    });
+    assert.equal(created.status, 201);
+    const id = created.body.id;
+    assert.equal(db.prepare('SELECT starts_at FROM tests WHERE id=?').get(id).starts_at, expectedInstant);
+    if (startsAt.endsWith('18:00:00')) {
+      assert.equal((await request(`/tests/${id}`, 'student')).status, 403);
+      db.prepare(`INSERT INTO orders (id,uid,course,amount,payment,payment_status)
+        VALUES (?, ?, ?, ?, ?, 'approved')`).run('order-mock', 'student', courseId, 10000, 'manual:order-mock');
+    }
+    const locked = await request(`/tests/${id}`, 'student');
+    assert.equal(locked.status, 423);
+    assert.equal(locked.body.error, `This live test opens on ${expectedMessage}.`);
+    assert.equal((await request(`/tests/${id}/start`, 'student', 'POST')).status, 423);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM exam_sessions WHERE test=?').get(id).count, 0);
+    db.prepare('UPDATE tests SET starts_at=? WHERE id=?').run('2020-01-01T00:00:00.000Z', id);
+    assert.equal((await request(`/tests/${id}`, 'student')).status, 200);
+    assert.equal((await request(`/tests/${id}/start`, 'student', 'POST')).status, 201);
+  }
+});
+
 test('practice tests allow repeated attempts without a live attempt limit', async t => {
   const users = new Map([
     ['buyer', { uid: 'buyer', phone: '+919000000051' }],
