@@ -632,6 +632,8 @@ main:is([data-page="admin"], [data-page="admin-publish-test"]):has(.admin-sectio
   text-align: center;
 }
 .exam-timer.danger { color: #a92332; background: #fff0f1; }
+.exam-timer-group { display: grid; justify-items: end; gap: .2rem; flex: none; }
+.exam-timer-notice { margin: 0; color: #a92332; font-size: .78rem; font-weight: 650; }
 .exam-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem); gap: .9rem; align-items: start; }
 .exam-main { display: grid; gap: .65rem; min-width: 0; }
 .exam-question-navigation { display: flex; justify-content: space-between; gap: .65rem; }

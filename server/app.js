@@ -1006,9 +1006,13 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     res.status(201).json({ id, startedAt: now });
   });
   api.put('/tests/:id/progress', (req, res) => {
-    requireTestAccess(req, test(req.params.id), 'active');
-    const session = one('SELECT id FROM exam_sessions WHERE uid=? AND test=? AND active=1', req.user.uid, req.params.id);
+    const row = test(req.params.id);
+    requireTestAccess(req, row, 'active');
+    const session = one('SELECT id, started_at FROM exam_sessions WHERE uid=? AND test=? AND active=1', req.user.uid, row.id);
     if (!session) fail(409, 'Start the test before saving progress.');
+    if (Date.now() >= Date.parse(session.started_at) + (row.duration_minutes || 90) * 60_000) {
+      fail(409, 'The test time has expired.');
+    }
     run('UPDATE exam_sessions SET answers=?, marked=? WHERE id=?', JSON.stringify(req.body?.answers || []),
       JSON.stringify(req.body?.marked || []), session.id);
     res.sendStatus(204);
@@ -1026,19 +1030,22 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     if (!session) fail(409, 'Start the test before submitting.');
     const maxSeconds = (row.duration_minutes || 90) * 60;
     const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(session.started_at)) / 1000));
-    const timedOut = elapsed > maxSeconds;
+    const timedOut = elapsed >= maxSeconds;
+    const submittedAnswers = timedOut ? JSON.parse(session.answers || '[]') : answers;
+    const finalAnswers = Array.isArray(submittedAnswers) && submittedAnswers.length === questions.length ?
+      submittedAnswers : questions.map(() => null);
     const marks = row.marks_per_question || 1;
     const penalty = row.negative_mark || 0;
-    const correct = questions.filter((q, i) => answers[i] === q.answer).length;
-    const wrong = questions.filter((q, i) => answers[i] !== null && answers[i] !== q.answer).length;
+    const correct = questions.filter((q, i) => finalAnswers[i] === q.answer).length;
+    const wrong = questions.filter((q, i) => finalAnswers[i] !== null && finalAnswers[i] !== q.answer).length;
     const score = Math.max(0, correct * marks - wrong * penalty);
     const total = questions.length * marks;
     const sectionScores = Object.values(questions.reduce((groups, question, index) => {
       const name = question.section || 'General';
       const current = groups[name] ||= {section: name, correct: 0, wrong: 0, unanswered: 0, score: 0, total: 0};
       current.total += marks;
-      if (answers[index] === null) current.unanswered++;
-      else if (answers[index] === question.answer) { current.correct++; current.score += marks; }
+      if (finalAnswers[index] === null) current.unanswered++;
+      else if (finalAnswers[index] === question.answer) { current.correct++; current.score += marks; }
       else { current.wrong++; current.score -= penalty; }
       current.score = Math.max(0, current.score);
       return groups;
@@ -1050,7 +1057,7 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const attemptId = randomUUID();
     run('INSERT INTO attempts (id, uid, course, test, title, score, total, created_at, answers, max_marks, negative, elapsed_seconds, section_scores, review_questions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       attemptId, req.user.uid, row.course, row.id, row.title, score, questions.length, new Date().toISOString(),
-      JSON.stringify(answers), total, wrong * penalty, elapsed, JSON.stringify(sectionScores), JSON.stringify(questions));
+      JSON.stringify(finalAnswers), total, wrong * penalty, Math.min(elapsed, maxSeconds), JSON.stringify(sectionScores), JSON.stringify(questions));
     run('UPDATE exam_sessions SET active=0 WHERE id=?', session.id);
     res.json({...result, attemptId});
   });

@@ -236,6 +236,19 @@ test('free tests stay separate from paid courses and enforce publication on ever
   const submitted = await request(`/tests/${id}/submit`, 'student', 'POST', {answers: [1]});
   assert.equal((await submitted.json()).score, 1);
   assert.equal((await (await request('/progress', 'student')).json()).attempts[0].test, id);
+  const timed = await request('/admin/free-tests', 'admin', 'POST', {...input, title: 'Timed free practice',
+    durationMinutes: 10});
+  const timedId = (await timed.json()).id;
+  await request(`/tests/${timedId}/start`, 'student', 'POST');
+  await request(`/tests/${timedId}/progress`, 'student', 'PUT', {answers: [0], marked: []});
+  db.prepare('UPDATE exam_sessions SET started_at=? WHERE test=?')
+    .run(new Date(Date.now() - 601_000).toISOString(), timedId);
+  assert.equal((await request(`/tests/${timedId}/progress`, 'student', 'PUT', {answers: [1], marked: []})).status, 409);
+  const timedResult = await (await request(`/tests/${timedId}/submit`, 'student', 'POST', {answers: [1]})).json();
+  assert.equal(timedResult.timedOut, true);
+  assert.equal(timedResult.elapsedSeconds, 600);
+  assert.equal(timedResult.score, 0);
+  assert.equal((await request(`/admin/free-tests/${timedId}/publication`, 'admin', 'PUT', {published: false})).status, 204);
   assert.equal((await request(`/admin/free-tests/${id}/publication`, 'admin', 'PUT', {published: false})).status, 204);
   assert.deepEqual(await (await request('/free-tests', 'student')).json(), []);
   assert.equal((await request(`/tests/${id}`, 'student')).status, 404);

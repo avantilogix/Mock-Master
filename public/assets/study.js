@@ -104,6 +104,8 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
     const paletteHeading = el('h3', {}, 'Question Navigator');
     const counters = el('div', {class: 'exam-counters'});
     const timer = el('strong', {class: 'exam-timer', role: 'timer'});
+    const timerNotice = el('p', {class: 'exam-timer-notice', role: 'status', 'aria-live': 'polite'});
+    const timerGroup = el('div', {class: 'exam-timer-group'}, timer, timerNotice);
     const feedback = status();
     const switchWarning = el('p', {class: 'exam-switch-warning', role: 'alert', hidden: ''});
     const retrySubmission = button('Retry Submission', 'secondary');
@@ -240,7 +242,7 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
       if (submitted) return;
       if (confirmation.open) confirmation.close();
       submitted = true;
-      submit.disabled = true;
+      lockForSubmission();
       retrySubmission.hidden = true;
       clearInterval(timerId);
       try {
@@ -372,16 +374,14 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
           return;
         }
         submitted = false;
-        if (visibilityState.pending) {
+        if (visibilityState.pending || Date.now() >= deadline) {
           retrySubmission.hidden = false;
-          say(feedback, `Automatic submission failed: ${error.message} Retry submission before leaving.`, true);
+          say(feedback, `Automatic submission failed: ${error.message} Retry submission to complete your test.`, true);
         } else {
-          submit.disabled = false;
+          unlockAfterFailedSubmission();
           say(feedback, error.message, true);
-          if (Date.now() < deadline) {
-            timerId = setInterval(tick, 1000);
-            tick();
-          }
+          timerId = setInterval(tick, 1000);
+          tick();
         }
       }
 
@@ -391,15 +391,34 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
     submit.addEventListener('click', () => confirmSubmission());
     const tick = () => {
       const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      timer.textContent = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
+      const hours = Math.floor(remaining / 3600);
+      const minutes = Math.floor((remaining % 3600) / 60);
+      const seconds = remaining % 60;
+      timer.textContent = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
       timer.classList.toggle('danger', remaining <= 300);
-      if (!remaining) finish();
+      const noticeMinutes = Math.ceil(remaining / 60);
+      if (remaining > 0 && remaining <= 300 && noticeMinutes <= 5 && timerNotice.dataset.minute !== String(noticeMinutes)) {
+        timerNotice.dataset.minute = String(noticeMinutes);
+        timerNotice.textContent = `Only ${noticeMinutes} ${noticeMinutes === 1 ? 'minute' : 'minutes'} remaining.`;
+      }
+      if (!remaining) {
+        timerNotice.textContent = 'Time is up. Submitting your test…';
+        finish();
+      }
     };
     const lockForSubmission = () => {
       questionArea.querySelectorAll('input').forEach(input => { input.disabled = true; });
       subjectTabs.querySelectorAll('button').forEach(control => { control.disabled = true; });
       palette.querySelectorAll('button').forEach(control => { control.disabled = true; });
       previous.disabled = next.disabled = mark.disabled = submit.disabled = true;
+    };
+    const unlockAfterFailedSubmission = () => {
+      questionArea.querySelectorAll('input').forEach(input => { input.disabled = false; });
+      subjectTabs.querySelectorAll('button').forEach(control => { control.disabled = false; });
+      palette.querySelectorAll('button').forEach(control => { control.disabled = false; });
+      previous.disabled = current === 0;
+      next.disabled = current === test.questions.length - 1;
+      mark.disabled = submit.disabled = false;
     };
     let lastVisibility = document.visibilityState;
     const onVisibilityChange = () => {
@@ -455,7 +474,7 @@ export function showTest(main, ctx, courseId, testId, phone, query) {
       `Live attempt ${test.attempts + 1}${test.limited ? ` of ${test.attemptsLimit}` : ' · unlimited window'}` :
       'Practice attempt · unlimited'), content);
     content.replaceChildren(switchWarning, subjectTabs, el('div', {class: 'exam-topbar'},
-      scoringInfo, timer),
+      scoringInfo, timerGroup),
       el('div', {class: 'exam-layout'}, el('div', {class: 'exam-main'}, questionNavigation, questionArea),
         el('aside', {class: 'exam-sidebar'}, paletteHeading, counters, palette)),
       el('div', {class: 'exam-actions'}, mark, submit, retrySubmission), feedback, confirmation);

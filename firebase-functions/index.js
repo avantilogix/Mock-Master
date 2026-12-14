@@ -1329,10 +1329,14 @@ function createApp() {
     res.status(existing ? 200 : 201).json(session);
   });
   api.put('/tests/:id/progress', async (req, res) => {
-    await requireTestAccess(req.user, await test(req.params.id), 'active');
+    const item = await test(req.params.id);
+    await requireTestAccess(req.user, item, 'active');
     const active = await db.collection('examSessions').where('uid', '==', req.user.uid)
       .where('test', '==', req.params.id).where('active', '==', true).limit(1).get();
     if (active.empty) fail(409, 'Start the test before saving progress.');
+    if (Date.now() >= Date.parse(active.docs[0].data().startedAt) + (item.durationMinutes || 90) * 60_000) {
+      fail(409, 'The test time has expired.');
+    }
     await active.docs[0].ref.update({
       answers: req.body?.answers || [],
       marked: req.body?.marked || [],
@@ -1355,12 +1359,15 @@ function createApp() {
     const session = value(active.docs[0]);
     const maxSeconds = (item.durationMinutes || 90) * 60;
     const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(session.startedAt)) / 1000));
-    const timedOut = elapsed > maxSeconds;
+    const timedOut = elapsed >= maxSeconds;
+    const savedAnswers = timedOut ? session.answers : answers;
+    const finalAnswers = Array.isArray(savedAnswers) && savedAnswers.length === questions.length ?
+      savedAnswers : timedOut ? questions.map(() => null) : answers;
     const marks = item.marksPerQuestion || 1;
     const penalty = item.negativeMark || 0;
-    const correct = questions.filter((question, index) => answers[index] === question.answer).length;
+    const correct = questions.filter((question, index) => finalAnswers[index] === question.answer).length;
     const wrong = questions.filter((question, index) =>
-      answers[index] !== null && answers[index] !== question.answer).length;
+      finalAnswers[index] !== null && finalAnswers[index] !== question.answer).length;
     const score = Math.max(0, correct * marks - wrong * penalty);
     const total = questions.length * marks;
     const sectionScores = Object.values(questions.reduce((groups, question, index) => {
@@ -1369,8 +1376,8 @@ function createApp() {
         section: name, correct: 0, wrong: 0, unanswered: 0, score: 0, total: 0,
       };
       current.total += marks;
-      if (answers[index] === null) current.unanswered++;
-      else if (answers[index] === question.answer) {
+      if (finalAnswers[index] === null) current.unanswered++;
+      else if (finalAnswers[index] === question.answer) {
         current.correct++;
         current.score += marks;
       } else {
@@ -1409,8 +1416,8 @@ function createApp() {
         Math.max(max, Date.parse(entry.createdAt) || 0), 0);
       tx.create(db.collection('attempts').doc(attemptId), {
         uid: req.user.uid, course: item.course, test: item.id, title: item.title,
-        score, total: questions.length, answers, hasReviewQuestions: true, maxMarks: total, negative: wrong * penalty,
-        elapsedSeconds: elapsed, sectionScores, createdAt: new Date(Math.max(Date.now(), latest + 1)).toISOString(),
+        score, total: questions.length, answers: finalAnswers, hasReviewQuestions: true, maxMarks: total, negative: wrong * penalty,
+        elapsedSeconds: Math.min(elapsed, maxSeconds), sectionScores, createdAt: new Date(Math.max(Date.now(), latest + 1)).toISOString(),
       });
       tx.create(db.collection('attemptReviews').doc(attemptId), {questions});
       tx.update(active.docs[0].ref, { active: false });
