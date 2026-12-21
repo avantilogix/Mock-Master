@@ -6,6 +6,7 @@ const money = value => new Intl.NumberFormat('en-IN', {style: 'currency', curren
 export function courseAnalyticsPanel(ctx) {
   const searchCourses = el('input', {type: 'search', 'aria-label': 'Search courses', placeholder: 'Search courses…'});
   const course = el('select', {'aria-label': 'Select course'});
+  const selectedCourse = el('p', {class: 'course-analytics-selected', role: 'status', hidden: ''});
   const search = el('input', {type: 'search', maxlength: '200', placeholder: 'User name, email or phone'});
   const from = el('input', {type: 'date'}), to = el('input', {type: 'date'});
   const pageSize = el('select', {}, ...[10, 20, 50].map(size => el('option', {value: String(size)}, String(size))));
@@ -47,16 +48,24 @@ export function courseAnalyticsPanel(ctx) {
   });
   const toolbar = el('div', {class: 'course-analytics-toolbar', hidden: ''},
     el('h3', {}, 'Payment Records'), filterToggle);
-  const node = panel('Course-Wise Analytics', field('Search courses', searchCourses), field('Select course', course),
+  const node = panel('Course-Wise Analytics',
+    el('div', {class: 'course-analytics-course-picker'},
+      field('Search courses', searchCourses), field('Select course', course), selectedCourse),
     el('p', {class: 'muted'}, 'Revenue includes approved course payments only.'),
     toolbar, filterBox, report);
   let courses = [], page = 1, version = 0;
   const selectOptions = () => {
     const selected = course.value;
-    course.replaceChildren(el('option', {value: ''}, 'Choose a course'),
-      ...courses.filter(item => item.title.toLocaleLowerCase().includes(searchCourses.value.trim().toLocaleLowerCase()))
-        .map(item => el('option', {value: item.id}, `${item.title}${item.archived ? ' (Removed)' : ''}`)));
-    course.value = selected;
+    const term = searchCourses.value.trim().toLocaleLowerCase();
+    const matching = courses.filter(item => item.title.toLocaleLowerCase().includes(term));
+    const selectedItem = courses.find(item => item.id === selected);
+    const options = selectedItem && !matching.includes(selectedItem) ? [selectedItem, ...matching] : matching;
+    course.replaceChildren(el('option', {value: ''},
+      courses.length ? (term && !matching.length ? 'No matching courses' : 'Select a course') : 'No courses available'),
+    ...options.map(item => el('option', {value: item.id}, item.title)));
+    course.value = selectedItem ? selected : '';
+    selectedCourse.textContent = selectedItem ? `Selected course: ${selectedItem.title}` : '';
+    selectedCourse.hidden = !selectedItem;
   };
   searchCourses.addEventListener('input', selectOptions);
   const load = () => {
@@ -64,7 +73,8 @@ export function courseAnalyticsPanel(ctx) {
     if (!course.value) {
       toolbar.hidden = true;
       setFiltersOpen(false);
-      report.replaceChildren(el('p', {class: 'empty'}, 'Choose a course to view its payment records.'));
+      report.replaceChildren(el('p', {class: 'empty'},
+        courses.length ? 'Select a course to view its analytics.' : 'No courses are available for analytics.'));
       return;
     }
     toolbar.hidden = false;
@@ -100,7 +110,7 @@ export function courseAnalyticsPanel(ctx) {
         el('div', {class: 'actions'}, previous, el('span', {}, `Page ${page} of ${result.pages} · ${result.total} records`), next));
     });
   };
-  course.addEventListener('change', () => { page = 1; load(); });
+  course.addEventListener('change', () => { page = 1; selectOptions(); load(); });
   bindForm(form, apply, feedback, async () => {
     applied = {search: search.value.trim(), from: from.value, to: to.value, pageSize: pageSize.value};
     page = 1;
@@ -118,7 +128,9 @@ export function courseAnalyticsPanel(ctx) {
     load();
   });
   return {node, reload: () => loadInto(report, ctx, async () => {
-    courses = await api('/admin/courses?includeArchived=1', {ctx, auth: true});
+    courses = await api('/admin/courses', {ctx, auth: true});
+    searchCourses.disabled = !courses.length;
+    course.disabled = !courses.length;
     selectOptions();
     load();
   })};

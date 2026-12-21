@@ -3,7 +3,7 @@ import {adminEditorView} from './admin-editor.js';
 import {adminUsers} from './admin-users.js?v=users-ui-v1';
 import {downloadMessage, savePdfDownload} from './saved-content.js?v=merge-resolved-v1';
 import {visibilitySelect} from './visibility.js';
-import {courseAnalyticsPanel} from './course-analytics.js?v=users-count-v1';
+import {courseAnalyticsPanel} from './course-analytics.js?v=course-analytics-dynamic-v1';
 import {publishedManager, weekdays} from './admin-manage.js?v=remove-physical-books-v1';
 import {freeMaterialsAdmin} from './free-materials.js?v=compact-free-material-v1';
 import {couponAdmin} from './coupons.js?v=edit-icon-alignment-v1';
@@ -149,7 +149,7 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
     setCourses(courseList);
   };
   const loadPayments = () => loadInto(payments, ctx, async () => {
-    const requests = await get('/admin/payments');
+    const requests = (await get('/admin/payments')).filter(request => !request.archived);
     const requestCard = request => {
       const feedback = status();
       const clean = value => typeof value === 'string' && value.trim() && !/^(null|undefined)$/i.test(value.trim()) ?
@@ -191,7 +191,7 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
     }
     const groups = new Map();
     for (const request of requests) {
-      const key = `${request.type}:${request.course}`;
+      const key = `${request.type}:${request.courseId || request.ebookId || request.course}`;
       if (!groups.has(key)) groups.set(key, {course: request.course, type: request.type, requests: []});
       groups.get(key).requests.push(request);
     }
@@ -202,6 +202,44 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
         el('span', {class: 'badge'},
           `${group.requests.length} ${group.requests.length === 1 ? 'request' : 'requests'}`),
         pendingCount ? el('span', {class: 'badge pending-count'}, `${pendingCount} pending`) : null);
+      const searchRequests = el('input', {type: 'search', class: 'admin-payment-group-search',
+        placeholder: 'Name, phone, or reference', 'aria-label': `Search ${group.course} payment requests`});
+      const statusFilter = el('select', {class: 'admin-payment-group-status',
+        'aria-label': `Filter ${group.course} payment status`},
+      el('option', {value: 'all'}, 'All statuses'),
+      ...['pending', 'approved', 'rejected'].map(value => el('option', {value}, value[0].toUpperCase() + value.slice(1))));
+      const pageSize = el('select', {class: 'admin-payment-group-page-size',
+        'aria-label': `Rows per page for ${group.course}`},
+      ...[10, 20, 50].map(size => el('option', {value: String(size)}, String(size))));
+      const controls = el('div', {class: 'admin-payment-group-controls'},
+        field('Search requests', searchRequests), field('Payment status', statusFilter), field('Rows per page', pageSize));
+      const requestList = el('div', {class: 'admin-payment-group-list'});
+      const previous = button('Previous page', 'secondary'), next = button('Next page', 'secondary');
+      const pageInfo = el('p', {class: 'muted admin-payment-page-info', role: 'status', 'aria-live': 'polite'});
+      const pagination = el('div', {class: 'admin-payment-pagination'}, previous, pageInfo, next);
+      let page = 1;
+      const renderPage = () => {
+        const query = searchRequests.value.trim().toLocaleLowerCase();
+        const filtered = group.requests.filter(request =>
+          (statusFilter.value === 'all' || request.status === statusFilter.value) &&
+          (!query || [request.name, request.phone, request.reference, request.id]
+            .some(value => String(value || '').toLocaleLowerCase().includes(query))));
+        const pages = Math.max(1, Math.ceil(filtered.length / Number(pageSize.value)));
+        page = Math.min(page, pages);
+        const visible = filtered.slice((page - 1) * Number(pageSize.value), page * Number(pageSize.value));
+        requestList.replaceChildren(...(visible.length ? visible.map(requestCard) :
+          [el('p', {class: 'empty'}, 'No payment requests match these filters.')]));
+        pageInfo.textContent = filtered.length ?
+          `Page ${page} of ${pages} · ${filtered.length} ${filtered.length === 1 ? 'request' : 'requests'}` :
+          'No matching payment requests';
+        previous.disabled = page <= 1;
+        next.disabled = page >= pages;
+      };
+      searchRequests.addEventListener('input', () => { page = 1; renderPage(); });
+      statusFilter.addEventListener('change', () => { page = 1; renderPage(); });
+      pageSize.addEventListener('change', () => { page = 1; renderPage(); });
+      previous.addEventListener('click', () => { page--; renderPage(); });
+      next.addEventListener('click', () => { page++; renderPage(); });
       groupNode.append(
         el('summary', {class: 'manage-course-summary admin-payment-group-summary'},
           el('span', {class: 'admin-payment-group-title'},
@@ -210,8 +248,9 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
             el('span', {}, el('strong', {}, group.course),
               el('small', {}, group.type === 'ebook' ? 'E-Book payments' : 'Course payments'))),
           badges),
-        el('div', {class: 'admin-payment-group-list'}, ...group.requests.map(requestCard)));
+        controls, requestList, pagination);
       groupNode.dataset.paymentGroup = key;
+      renderPage();
       return groupNode;
     }));
   });

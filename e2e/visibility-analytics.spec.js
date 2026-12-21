@@ -213,14 +213,21 @@ test('live visibility keeps schedules, active submissions, saved results and adm
 test('course-wise analytics show basic payments, readable mobile columns, search, dates and pagination', async ({page, request}) => {
   test.setTimeout(120_000);
   const check = monitor(page), suffix = Date.now();
-  const mathTitle = `Mathematics ${suffix}`, scienceTitle = `Science ${suffix}`;
+  const mathTitle = `Mathematics ${suffix}`, scienceTitle = `Science ${suffix}`, lateTitle = `Added later ${suffix}`;
   const create = async (title, price) => {
     const response = await request.post('/api/admin/courses', {headers: admin, data: {title, description: 'Analytics workflow', price}});
     expect(response.status()).toBe(201);
     return (await response.json()).id;
   };
   const math = await create(mathTitle, 10000), science = await create(scienceTitle, 20000);
+  const archived = [], ids = [math, science];
   try {
+    for (const title of ['Prelims', 'Test', 'Test', 'Testing', 'Demo Test']) {
+      const id = await create(title, 10000);
+      archived.push(id);
+      ids.push(id);
+      expect((await request.delete(`/api/admin/published/courses/${id}`, {headers: admin})).status()).toBe(200);
+    }
     let firstOrder;
     for (let index = 0; index < 14; index++) {
       const headers = {Authorization: `Bearer dummy:+91${9700000000 + index}`};
@@ -238,6 +245,24 @@ test('course-wise analytics show basic payments, readable mobile columns, search
     }
     await signIn(page, '99999 99999');
     await area(page, 'Course-Wise Analytics');
+    await expect(page.getByLabel('Select course').locator(`option[value="${math}"]`)).toHaveCount(1);
+    await expect(page.getByLabel('Select course').locator(`option[value="${science}"]`)).toHaveCount(1);
+    let courseOptions = await page.getByLabel('Select course').locator('option').evaluateAll(options =>
+      options.map(option => option.value));
+    expect(courseOptions).toContain(math);
+    expect(courseOptions).toContain(science);
+    for (const id of archived) expect(courseOptions).not.toContain(id);
+    const archivedCourses = await (await request.get('/api/admin/courses?includeArchived=1', {headers: admin})).json();
+    for (const id of archived) expect(Boolean(archivedCourses.find(item => item.id === id)?.archived)).toBe(true);
+
+    const addedLater = await create(lateTitle, 30000);
+    ids.push(addedLater);
+    await area(page, 'Course-Wise Analytics');
+    await expect(page.getByLabel('Select course').locator(`option[value="${addedLater}"]`)).toHaveCount(1);
+    courseOptions = await page.getByLabel('Select course').locator('option').evaluateAll(options =>
+      options.map(option => option.value));
+    expect(courseOptions).toContain(addedLater);
+
     await page.getByLabel('Search courses', {exact: true}).fill('Mathematics');
     await page.getByLabel('Select course', {exact: true}).selectOption(math);
     const summary = label => page.locator('.course-analytics-report article').filter({has: page.getByRole('heading', {name: label, exact: true})});
@@ -303,6 +328,6 @@ test('course-wise analytics show basic payments, readable mobile columns, search
     expect(firstOrder).toBeTruthy();
     check();
   } finally {
-    for (const id of [math, science]) await request.delete(`/api/admin/published/courses/${id}`, {headers: admin});
+    for (const id of ids) await request.delete(`/api/admin/published/courses/${id}`, {headers: admin});
   }
 });

@@ -2277,12 +2277,13 @@ function createApp() {
       const pending = Number(a.paymentStatus !== 'pending' && !legacyCourseOrder(a)) -
         Number(b.paymentStatus !== 'pending' && !legacyCourseOrder(b));
       return pending || String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''));
-    }).slice(0, 200);
+    });
     const courseRows = await Promise.all(orders.map(async order => {
       const [student, selectedCourse] = await Promise.all([
         db.collection('users').doc(order.uid).get(),
         db.collection('courses').doc(order.course).get(),
       ]);
+      const selected = value(selectedCourse);
       return {
         id: order.id,
         amount: order.amount,
@@ -2297,7 +2298,9 @@ function createApp() {
         reviewNote: order.reviewNote,
         name: value(student)?.name || 'Student',
         phone: canonicalPhone(value(student)),
-        course: value(selectedCourse)?.title,
+        courseId: order.course,
+        course: selected?.title || 'Course unavailable',
+        archived: Boolean(selected?.archived),
         type: 'course',
       };
     }));
@@ -2306,14 +2309,16 @@ function createApp() {
         db.collection('users').doc(order.uid).get(),
         db.collection('ebooks').doc(order.ebook).get(),
       ]);
+      const selected = value(book);
       return {id: order.id, amount: order.amount, reference: order.transactionRef, note: order.paymentNote,
         status: order.paymentStatus, submittedAt: order.submittedAt, reviewNote: order.reviewNote,
         name: value(student)?.name || 'Student', phone: canonicalPhone(value(student)),
-        course: value(book)?.title || 'E-book', type: 'ebook'};
+        ebookId: order.ebook, course: selected?.title || 'E-book',
+        archived: Boolean(selected?.archived), type: 'ebook'};
     }));
     res.json([...courseRows, ...ebookRows].sort((a, b) =>
       Number(a.status !== 'pending') - Number(b.status !== 'pending') ||
-      String(b.submittedAt).localeCompare(String(a.submittedAt))).slice(0, 200));
+      String(b.submittedAt).localeCompare(String(a.submittedAt))));
   });
   api.post('/admin/payments/:id/approve', async (req, res) => {
     fail(410, 'Payment approval is no longer required. Payments are processed through Razorpay.');

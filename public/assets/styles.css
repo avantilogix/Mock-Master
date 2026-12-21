@@ -1055,6 +1055,12 @@ form.course-chat-composer {
 .course-workspace { display: grid; gap: 1rem; margin-top: 1rem; }
 .folder-manager { padding: clamp(1rem, 3vw, 1.5rem); }
 .folder-manager h2 { margin-top: 0; }
+.course-analytics-course-picker {
+  display: grid; gap: .75rem; padding: clamp(.85rem, 2vw, 1.1rem); margin: .5rem 0 1rem;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--accent-soft);
+}
+.course-analytics-course-picker .field { margin: 0; }
+.course-analytics-selected { margin: 0; color: var(--accent); font-weight: 700; }
 .course-analytics-report { min-width: 0; }
 .course-analytics-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: .5rem 0 .75rem; }
 .course-analytics-toolbar h3 { margin: 0; font-size: 1.05rem; }

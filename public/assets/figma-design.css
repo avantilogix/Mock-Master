@@ -1290,8 +1290,28 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-colo
 .admin-payment-group-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem; }
 .admin-payment-group-badges .badge { margin: 0; white-space: nowrap; }
 .admin-payment-group-badges .pending-count { color: #805500; background: #fff0c8; }
+.admin-payment-group-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(7rem, .8fr));
+  gap: .65rem;
+  padding: .8rem .75rem .65rem;
+  border-top: 1px solid #e5eef7;
+  background: rgba(239, 247, 255, .72);
+}
+.admin-payment-group-controls .field { min-width: 0; margin: 0; }
+.admin-payment-group-controls input, .admin-payment-group-controls select { min-width: 0; }
 .admin-payment-group-list { display: grid; gap: .55rem; padding: 0 .75rem .75rem; }
 .admin-payment-group-list .payment-request { margin: 0; }
+.admin-payment-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .55rem;
+  padding: 0 .75rem .8rem;
+}
+.admin-payment-page-info { margin: 0; font-size: .85rem; text-align: center; }
+.admin-payment-pagination button { min-height: 2.45rem; }
 .payment-request-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .65rem; min-height: 4rem; padding: .65rem .8rem; cursor: pointer; list-style: none; }
 .payment-request-summary::-webkit-details-marker { display: none; }
 .payment-request-summary::after { content: "›"; color: var(--accent-dark); font-size: 1.35rem; transition: transform .15s ease; }
@@ -1388,6 +1408,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-colo
 @media (max-width: 420px) {
   .admin-payment-toolbar { align-items: stretch; flex-direction: column; }
   .admin-payment-toolbar > button { align-self: flex-start; }
+  .admin-payment-group-controls { grid-template-columns: minmax(0, 1fr); }
+  .admin-payment-pagination { justify-content: center; }
+  .admin-payment-page-info { flex: 1 0 100%; order: -1; }
   .payment-request-course { grid-template-columns: minmax(0, 1fr); }
   .payment-request-course .price { margin-top: .15rem; }
 }

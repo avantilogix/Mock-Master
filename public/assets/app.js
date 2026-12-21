@@ -917,7 +917,7 @@ function render(focus = false) {
           el('div', {class: 'actions'}, refresh,
             iconAction(link('', '#catalog', 'button secondary icon-button'), 'back', 'Back to Missions')), feedback);
       }
-      else loadPage(ctx, () => import('./admin.js?v=users-ui-v1'), module =>
+      else loadPage(ctx, () => import('./admin.js?v=admin-payment-pagination-v1'), module =>
         module.showAdmin(main, ctx,
           parsed.page === 'admin-publish-test' ? {courseId, folderId: itemId} : null,
           parsed.query));

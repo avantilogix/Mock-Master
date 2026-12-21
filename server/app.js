@@ -1774,17 +1774,19 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
       o.coupon_code AS couponCode, o.discount_amount AS discountAmount, o.credits_used AS creditsUsed,
       CASE WHEN o.transaction_ref='' AND o.payment_status='pending' THEN COALESCE(o.payment, '') ELSE o.transaction_ref END AS reference, o.payment_note AS note,
       o.payment_status AS status, o.submitted_at AS submittedAt, o.review_note AS reviewNote,
-      COALESCE(NULLIF(s.name, ''), 'Student') AS name, s.phone, c.title AS course, 'course' AS type
+      COALESCE(NULLIF(s.name, ''), 'Student') AS name, s.phone, c.id AS courseId, c.title AS course,
+      c.archived AS archived, 'course' AS type
       FROM orders o JOIN users s ON s.uid=o.uid JOIN courses c ON c.id=o.course
-      ORDER BY CASE WHEN o.payment_status='pending' THEN 0 ELSE 1 END, o.submitted_at DESC LIMIT 200`);
+      ORDER BY CASE WHEN o.payment_status='pending' THEN 0 ELSE 1 END, o.submitted_at DESC`);
     const ebooks = all(`SELECT o.id, o.amount, o.transaction_ref AS reference, o.payment_note AS note,
       o.payment_status AS status, o.submitted_at AS submittedAt, o.review_note AS reviewNote,
-      COALESCE(NULLIF(s.name, ''), 'Student') AS name, s.phone, b.title AS course, 'ebook' AS type
+      COALESCE(NULLIF(s.name, ''), 'Student') AS name, s.phone, b.id AS ebookId, b.title AS course,
+      b.archived AS archived, 'ebook' AS type
       FROM ebook_orders o JOIN users s ON s.uid=o.uid JOIN ebooks b ON b.id=o.ebook
-      ORDER BY CASE WHEN o.payment_status='pending' THEN 0 ELSE 1 END, o.submitted_at DESC LIMIT 200`);
+      ORDER BY CASE WHEN o.payment_status='pending' THEN 0 ELSE 1 END, o.submitted_at DESC`);
     res.json([...courses, ...ebooks].sort((a, b) =>
       Number(a.status !== 'pending') - Number(b.status !== 'pending') ||
-      String(b.submittedAt).localeCompare(String(a.submittedAt))).slice(0, 200));
+      String(b.submittedAt).localeCompare(String(a.submittedAt))));
   });
   api.post('/admin/payments/:id/approve', (req, res) => {
     fail(410, 'Payment approval is no longer required. Payments are processed through Razorpay.');
