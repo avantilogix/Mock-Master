@@ -8,7 +8,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import { fail, importQuestions, pageCount, renderDemoPage, renderPage, renderUnmarkedPage, validateQuestions } from './documents.js';
+import { createProtectedPageRenderer, fail, importQuestions, pageCount, renderDemoPage, renderPage, renderUnmarkedPage, validateQuestions } from './documents.js';
 import { sampleBookPdf, sampleCourses, sampleResources } from './sample-data.js';
 import { registerVideoFileRoute, registerVideoRoutes } from './chapter-videos.js';
 import { registerPublishedRoutes } from './published.js';
@@ -1163,7 +1163,8 @@ function createApp() {
       const started = Date.now();
       console.info('E-book export started', {ebookId: book.id, pages: book.pages});
       const source = await ebookFiles(path, async () => (await bucket.file(path).download())[0]);
-      const result = await makeProtectedPdf(source, book.pages, req.user.phone, renderPage, true, processDocument);
+      const result = await makeProtectedPdf(source, book.pages, req.user.phone, renderPage, true, processDocument,
+        createProtectedPageRenderer);
       console.info('E-book export completed', {
         ebookId: book.id, pages: book.pages, bytes: result.length, durationMs: Date.now() - started,
       });
@@ -2362,7 +2363,7 @@ export const api = onRequest({
   cors: /^https:\/\/mission-selection-ba819\.(web\.app|firebaseapp\.com)$/,
   memory: '2GiB',
   cpu: 2,
-  timeoutSeconds: 300,
+  timeoutSeconds: 540,
   secrets: [razorpayKeySecret],
 }, async (req, res) => {
   superAdminBootstrap ||= ensureDefaultSuperAdmins(db, auth);

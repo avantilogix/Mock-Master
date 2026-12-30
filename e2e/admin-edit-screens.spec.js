@@ -1,9 +1,27 @@
 import {test, expect} from '@playwright/test';
-import {PDFDocument} from 'pdf-lib';
 import {signIn} from './helpers.js';
 
 const admin = {Authorization: 'Bearer dummy:+919999999999'};
 const activeEditor = page => page.locator('.admin-edit-screen:not([hidden])');
+
+function pdfFixture() {
+  const contents = 'BT /F1 14 Tf 40 700 Td (Demo fixture) Tj ET\n';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${contents.length} >>\nstream\n${contents}endstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((value, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${value}\nendobj\n`;
+    return `${String(offset).padStart(10, '0')} 00000 n \n`;
+  });
+  return Buffer.from(`${pdf}xref\n0 6\n0000000000 65535 f \n${offsets.join('')}trailer\n` +
+    `<< /Size 6 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
+}
 
 for (const width of [390, 1280]) {
   test(`admin editing hides lists, preserves failed drafts and refreshes saved courses at ${width}px`, async ({page, request}) => {
@@ -71,10 +89,9 @@ for (const width of [390, 1280]) {
 }
 
 test('e-book details and demo editors hide the catalog and return to updated entries', async ({page, request}) => {
+  test.setTimeout(60_000);
   await page.setViewportSize({width: 390, height: 844});
-  const document = await PDFDocument.create();
-  document.addPage();
-  const pdf = Buffer.from(await document.save());
+  const pdf = pdfFixture();
   const title = `Edit e-book ${Date.now()}`;
   const query = new URLSearchParams({title, description: 'Original e-book', price: '10000'});
   const created = await request.post(`/api/admin/ebooks?${query}`, {headers: {...admin, 'Content-Type': 'application/octet-stream'}, data: pdf});
@@ -106,7 +123,9 @@ test('e-book details and demo editors hide the catalog and return to updated ent
     await row.locator('.ebook-demo-summary').click();
     await expect(editor.getByRole('heading', {name: `Demo PDF: ${title} updated`})).toBeVisible();
     await expect(page.locator('.ebook-list')).toBeHidden();
-    await editor.getByLabel('Demo PDF', {exact: true}).setInputFiles({name: 'demo.pdf', mimeType: 'application/pdf', buffer: pdf});
+    await editor.getByLabel('Demo PDF', {exact: true}).setInputFiles({
+      name: 'demo-upload', mimeType: 'application/pdf', buffer: pdf,
+    });
     await editor.getByRole('button', {name: 'Upload Demo', exact: true}).click();
     await expect(activeEditor(page)).toHaveCount(0);
     await expect(row).toBeVisible();

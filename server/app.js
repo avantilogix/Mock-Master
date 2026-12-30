@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import { fail, importQuestions, mobile, pageCount, renderDemoPage, renderPage, renderUnmarkedPage, validateQuestions } from './documents.js';
+import { createProtectedPageRenderer, fail, importQuestions, mobile, pageCount, renderDemoPage, renderPage, renderUnmarkedPage, validateQuestions } from './documents.js';
 import { currentAffairs } from './current-affairs.js';
 import { chapterInput, folderBody, folderSubtree, folderView, idInput, itemFolderBody, itemTypeInput, kindInput, validateFolder, validateItemFolder } from '../firebase-functions/workspace.js';
 import { isPublicResourceTest } from '../firebase-functions/course-entitlements.js';
@@ -822,7 +822,8 @@ export function createApp({ db, verifyToken, razorpay = null, firebase = {}, adm
     const version = createHash('sha256').update(source).digest('hex');
     const key = JSON.stringify([book.id, version, req.user.uid, req.user.phone]);
     const pdf = await ebookDownloads(key, () =>
-      makeProtectedPdf(source, book.pages, req.user.phone, renderPage, true, processDocument));
+      makeProtectedPdf(source, book.pages, req.user.phone, renderPage, true, processDocument,
+        createProtectedPageRenderer));
     const filename = `${book.title.replace(/[^a-z0-9 ._-]+/gi, '_') || 'E-book'}.pdf`;
     res.type('pdf').attachment(filename).send(pdf);
   });

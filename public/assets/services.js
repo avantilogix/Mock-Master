@@ -51,6 +51,10 @@ export async function api(path, {ctx, auth = false, method = 'GET', json, binary
   } catch (error) {
     check();
     if (error.name === 'AbortError') throw error;
+    if (directDownload) {
+      if (!navigator.onLine) connectionFailed();
+      throw new Error('The E-Book export connection was interrupted while the file was being prepared. Please retry.');
+    }
     connectionFailed();
     throw new Error('Could not reach Mission Selection. Check your connection and try again.');
   }

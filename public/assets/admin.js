@@ -329,7 +329,7 @@ export function showAdmin(main, ctx, folderTarget = null, editorTarget = null) {
       });
       const demoPdf = rule(el('input', {type: 'file', accept: pdfAccept, required: ''}), (_, control) => {
         const file = control.files[0];
-        return !/\.pdf$/i.test(file?.name || '') || file.size > 12 * 1024 * 1024 ?
+        return file?.size > 12 * 1024 * 1024 ?
           'Choose a PDF no larger than 12 MB.' : '';
       });
       const demoUpload = button(book.demoPages ? 'Replace Demo' : 'Upload Demo', null, 'submit');

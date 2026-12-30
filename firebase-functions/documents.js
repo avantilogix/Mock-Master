@@ -74,13 +74,42 @@ export async function renderDemoPage(pdf, page) {
   return renderPdfPage(pdf, page, 'DEMO - Mission Selection');
 }
 
-async function renderPdfPage(pdf, page, label) {
+export async function createProtectedPageRenderer(pdf, phone) {
+  const label = mobile.test(phone) ? phone : 'Mission Selection';
+  return createPdfPageRenderer(pdf, label);
+}
+
+async function createPdfPageRenderer(pdf, label) {
   let loading;
-  let png;
+  let document;
   try {
     loading = getDocument({ data: new Uint8Array(pdf), useSystemFonts: true, isEvalSupported: false });
-    const document = await loading.promise;
-    const pdfPage = await document.getPage(page);
+    document = await loading.promise;
+  } catch (error) {
+    await loading?.destroy();
+    if (error.status) throw error;
+    fail(422, 'Could not render this PDF page.');
+  }
+  return {
+    render: page => renderPdfDocumentPage(document, page, label),
+    close: () => loading.destroy(),
+  };
+}
+
+async function renderPdfPage(pdf, page, label) {
+  const renderer = await createPdfPageRenderer(pdf, label);
+  try {
+    return await renderer.render(page);
+  } finally {
+    await renderer.close();
+  }
+}
+
+async function renderPdfDocumentPage(document, page, label) {
+  let pdfPage;
+  let png;
+  try {
+    pdfPage = await document.getPage(page);
     const source = pdfPage.getViewport({ scale: 1 });
     // Keep the rendered page within the watermark pixel budget (an A4 page at 2x exceeds 2 MP).
     const scale = Math.min(2, 1400 / source.width, Math.sqrt(MAX_PAGE_PIXELS / (source.width * source.height)));
@@ -124,7 +153,7 @@ async function renderPdfPage(pdf, page, label) {
     if (error.status) throw error;
     fail(422, 'Could not render this PDF page.');
   } finally {
-    await loading?.destroy();
+    pdfPage?.cleanup();
   }
   if (label === null) return png;
   const image = sharp(png, { limitInputPixels: MAX_PAGE_PIXELS + 100_000 });

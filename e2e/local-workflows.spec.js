@@ -7,15 +7,17 @@ import {installFakeRazorpayCheckout, legacyOrder, payCourse} from './orders.js';
 
 const sharp = createRequire(import.meta.url)('sharp');
 
-test('e-book saving shows completed-page progress and uses the direct authenticated export endpoint', async ({page}) => {
+test('e-book saving exports the protected PDF through the direct authenticated endpoint', async ({page}) => {
   const downloadBase = 'https://asia-south1-mission-selection-ba819.cloudfunctions.net/api/api';
   const png = await sharp({create: {width: 32, height: 32, channels: 3, background: '#ffffff'}}).png().toBuffer();
-  await page.route('**/api/config', route => route.fulfill({json: {dummyLogin: true, ebookDownloadBase: downloadBase}}));
+  await page.route('**/api/config', route => route.fulfill({json: {dummyLogin: true,
+    ebookDownloadBase: downloadBase}}));
   await page.route('**/api/ebooks', route => route.fulfill({json: [{id: 'progress-book', title: 'Book', pages: 1}]}));
   await page.route('**/api/ebooks/progress-book/pages/1', route => route.fulfill({contentType: 'image/png', body: png}));
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   let exports = 0;
+  let failExport = false;
   await page.route(`${downloadBase}/ebooks/progress-book/download`, async route => {
     const cors = {'Access-Control-Allow-Origin': 'http://127.0.0.1:3011',
       'Access-Control-Allow-Headers': 'authorization,x-device-id', 'Access-Control-Allow-Methods': 'GET'};
@@ -25,6 +27,10 @@ test('e-book saving shows completed-page progress and uses the direct authentica
     }
     expect(route.request().headers().authorization).toBe('Bearer diagnostic-test-token');
     expect(route.request().headers()['x-device-id']).toBeTruthy();
+    if (failExport) {
+      await route.abort('failed');
+      return;
+    }
     exports++;
     await gate;
     await route.fulfill({headers: cors, contentType: 'application/pdf', body: '%PDF-diagnostic'});
@@ -50,6 +56,11 @@ test('e-book saving shows completed-page progress and uses the direct authentica
     await expect.poll(() => exports).toBe(1);
     release();
     await expect(page.getByText(/Saved in Downloads → Saved on this device/)).toBeVisible();
+    failExport = true;
+    await page.getByRole('button', {name: 'Save to Downloads'}).click();
+    await expect(page.getByText('The E-Book export connection was interrupted while the file was being prepared. Please retry.')).toBeVisible();
+    const connected = await page.evaluate(async () => (await import('/assets/connection.js')).isConnected());
+    expect(connected).toBe(true);
   } finally { release(); }
 });
 
