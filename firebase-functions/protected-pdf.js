@@ -35,8 +35,6 @@ export async function makeProtectedPdf(source, pages, phone, renderPage, copyrig
       await processDocument(async () => {
         const pageImage = renderer ? await renderer.render(page) : await renderPage(source, page, phone);
         const image = await output.embedPng(pageImage);
-        // Flush this page now so pdf-lib can release its decoded pixels before the next render.
-        await image.embed();
         const target = output.addPage([595, 842]);
         const bottom = copyright ? 24 : 0;
         const scale = Math.min(595 / image.width, (842 - bottom) / image.height);
@@ -51,5 +49,5 @@ export async function makeProtectedPdf(source, pages, phone, renderPage, copyrig
   } finally {
     await renderer?.close();
   }
-  return Buffer.from(await output.save());
+  return Buffer.from(await output.save({useObjectStreams: false}));
 }

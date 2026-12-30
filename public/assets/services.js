@@ -78,12 +78,27 @@ export async function api(path, {ctx, auth = false, method = 'GET', json, binary
   }
   let body;
   try {
-    body = image || blob ? await response.blob() : (response.status === 204 ? null :
-      await response.text().then(text => text ? JSON.parse(text) : null));
+    if (directDownload && /^application\/json(?:;|$)/i.test(response.headers.get('Content-Type') || '')) {
+      const exportInfo = await response.json();
+      if (typeof exportInfo?.url !== 'string' || !exportInfo.url) {
+        throw new Error('The server did not return a downloadable E-Book.');
+      }
+      const downloadResponse = await fetch(exportInfo.url, {
+        cache: 'no-store', credentials: 'omit', redirect: 'error',
+      });
+      if (!downloadResponse.ok) throw new Error(`E-Book download failed (${downloadResponse.status}).`);
+      body = await downloadResponse.blob();
+    } else {
+      body = image || blob ? await response.blob() : (response.status === 204 ? null :
+        await response.text().then(text => text ? JSON.parse(text) : null));
+    }
   } catch (error) {
     check();
     if (error.name === 'AbortError') throw error;
     console.error('Could not read the response:', error);
+    if (directDownload) {
+      throw new Error('The E-Book export connection was interrupted while the file was being prepared. Please retry.');
+    }
     if (error.name === 'TypeError') connectionFailed();
     throw new Error('Could not complete the request. Please try again.');
   }

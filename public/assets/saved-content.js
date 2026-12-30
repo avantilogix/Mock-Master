@@ -205,7 +205,8 @@ async function exportSavedToDevice(ctx, item, saved, onProgress) {
   const parts = saved?.parts || 1;
   onProgress?.(parts, parts, 'export');
   const blob = item.deviceDownloadPath ?
-    await api(item.deviceDownloadPath, {ctx, auth: true, blob: true, directDownload: item.type === 'ebook'}) :
+    await api(item.type === 'ebook' ? `${item.deviceDownloadPath}?downloadUrl=1` : item.deviceDownloadPath,
+      {ctx, auth: true, blob: true, directDownload: item.type === 'ebook'}) :
     saved && await savedPart(saved, 1);
   if (blob instanceof Blob) await exportToDevice(blob, item.title);
 }

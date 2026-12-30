@@ -1171,6 +1171,25 @@ function createApp() {
       return result;
     });
     const filename = `${book.title.replace(/[^a-z0-9 ._-]+/gi, '_') || 'E-book'}.pdf`;
+    if (req.query.downloadUrl === '1') {
+      const exportKey = createHash('sha256').update(key).digest('hex');
+      const file = bucket.file(`ebook-exports/${exportKey}.pdf`);
+      if (!(await file.exists())[0]) {
+        await file.save(pdf, {
+          resumable: true,
+          contentType: 'application/pdf',
+          metadata: {cacheControl: 'private, no-store'},
+        });
+      }
+      const [url] = await file.getSignedUrl({
+        action: 'read',
+        expires: Date.now() + 15 * 60 * 1000,
+        version: 'v4',
+        responseDisposition: `attachment; filename="${filename.replace(/"/g, '')}"`,
+      });
+      res.json({url});
+      return;
+    }
     res.type('pdf').attachment(filename).send(pdf);
   });
 

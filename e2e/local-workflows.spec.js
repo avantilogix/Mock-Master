@@ -18,7 +18,7 @@ test('e-book saving exports the protected PDF through the direct authenticated e
   const gate = new Promise(resolve => { release = resolve; });
   let exports = 0;
   let failExport = false;
-  await page.route(`${downloadBase}/ebooks/progress-book/download`, async route => {
+  await page.route(`${downloadBase}/ebooks/progress-book/download**`, async route => {
     const cors = {'Access-Control-Allow-Origin': 'http://127.0.0.1:3011',
       'Access-Control-Allow-Headers': 'authorization,x-device-id', 'Access-Control-Allow-Methods': 'GET'};
     if (route.request().method() === 'OPTIONS') {
@@ -33,8 +33,12 @@ test('e-book saving exports the protected PDF through the direct authenticated e
     }
     exports++;
     await gate;
-    await route.fulfill({headers: cors, contentType: 'application/pdf', body: '%PDF-diagnostic'});
+    await route.fulfill({headers: cors, json: {url: 'https://storage.example/signed-export.pdf'}});
   });
+  await page.route('https://storage.example/signed-export.pdf', route => route.fulfill({
+    headers: {'Access-Control-Allow-Origin': 'http://127.0.0.1:3011'},
+    contentType: 'application/pdf', body: '%PDF-diagnostic',
+  }));
   await page.goto('/privacy.html');
   await page.evaluate(async () => {
     const {firebaseAuth} = await import('/assets/services.js');
